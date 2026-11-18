@@ -269,7 +269,7 @@ object RoutineFeed {
     /**
      * Every bot's results as cards. [scans] by routeKey, with the bot's profile name. Repeated failures of one routine
      * become one "Failed N×" card; a later fine run (or the job's last good run) turns it into "Fixed itself". The same
-     * text delivered twice is one card. The wake copy counts only when its labelled copy is missing.
+     * text delivered twice in a row is one card (runs keep their order). The wake copy counts only when its labelled copy is missing.
      */
     fun build(scans: Map<String, Pair<String, BotScan>>, jobs: List<JobInfo>, local: Local, nowMs: Long): Feed {
         val w = window(nowMs)
@@ -283,10 +283,11 @@ object RoutineFeed {
             val replies = scan.replies.filter { it.text !in local.sent }
             kept.groupBy { norm(it.name) }.forEach { (_, runsUnsorted) ->
                 val runs = runsUnsorted.sortedBy { it.atSec }
-                // The same text delivered again (a replay) is one result.
+                // A replay (the same run again, or the same text back to back) is one result. Only the result right
+                // before counts: failed -> OK -> the same failed text is three results in that order, not two.
                 val unique = mutableListOf<Pair<Raw, MutableList<Raw>>>()
                 runs.forEach { r ->
-                    val twin = unique.lastOrNull { it.first.text == r.text }
+                    val twin = unique.lastOrNull()?.takeIf { (first, group) -> first.text == r.text || group.any { it.id == r.id } }
                     if (twin != null) twin.second += r else unique += r to mutableListOf(r)
                 }
                 val job = jobs.firstOrNull { it.profile == profile && sameName(it.name, runs.first().name) }
@@ -303,7 +304,8 @@ object RoutineFeed {
                         while (j < unique.size && kind(unique[j].first.text) == Kind.FAILED) { all += unique[j].second; j++ }
                         val newest = all.maxBy { it.atSec }
                         val key = "$routeKey#${newest.id}"
-                        val later = unique.getOrNull(j)?.first
+                        // Back only if a good run came after the newest failure.
+                        val later = unique.getOrNull(j)?.first?.takeIf { it.atSec > newest.atSec }
                         val jobGood = job != null && job.lastStatus.lowercase() in OK_STATUS && job.lastRunSec > newest.atSec + 30
                         val fixed = later != null || jobGood
                         routineCards += Card(

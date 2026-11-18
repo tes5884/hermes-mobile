@@ -143,6 +143,37 @@ class RoutineFeedTest {
         assertTrue(dismissed.overnight.single().dismissed)
     }
 
+    @Test fun theSameFailureAgainAfterAGoodRunIsFailedNotFixed() {
+        // Shomer t_3f41e9fe: failed 08:00, OK 08:10, the identical failure at 08:20 (job's last status failed).
+        val fail = "⚠️ zelle-apply failed (exit 1). Log: /home/tzvi/staff/ezra/logs/cron-zelle-apply.log"
+        val s = scan(
+            bot(labelled("zelle-apply", "00000001", fail), at(8, 0), 1),
+            bot(labelled("zelle-apply", "00000002", "Applied 2 payments."), at(8, 10), 2),
+            bot(labelled("zelle-apply", "00000003", fail), at(8, 20), 3)
+        )
+        val job = RoutineFeed.JobInfo("ezra", "zelle-apply", "error", at(8, 20), toPhone = true)
+        val f = feed(s, listOf(job))
+        val card = f.attention.single()
+        assertEquals(State.FAILED, card.state)
+        assertEquals("c::ezra#00000003", card.key)
+        assertEquals(setOf("c::ezra#00000003"), card.keys)
+        assertEquals(at(8, 20), card.atSec)
+        assertEquals(1, card.count)
+        assertEquals(1, f.failed)
+        assertEquals(RoutineFeed.Dot.FAILED, f.dot)
+        // The 08:00 failure is the one the 08:10 run fixed; the three runs keep their order.
+        val earlier = (f.today + f.overnight).filter { it.name == "zelle-apply" }.sortedBy { it.atSec }
+        assertEquals(listOf("c::ezra#00000001", "c::ezra#00000002"), earlier.map { it.key })
+        assertEquals(State.FIXED, earlier[0].state)
+        assertEquals(at(8, 10), earlier[0].backSinceSec)
+        // A good run before the newest failure is not a recovery even when no later result exists.
+        assertEquals(0L, card.backSinceSec)
+        // The same text back to back (a replay) is still one card.
+        val replay = feed(scan(bot(labelled("zelle-apply", "00000001", fail), at(8, 0), 1), bot(labelled("zelle-apply", "00000009", fail), at(8, 0), 2)))
+        assertEquals(1, replay.attention.size)
+        assertEquals(setOf("c::ezra#00000001", "c::ezra#00000009"), replay.attention.single().keys)
+    }
+
     @Test fun aQuestionClosesWhenTzviRepliesAfterItButNotForTextsTheTabSent() {
         val q = bot(labelled("Evening check-in", "abcdef01", "What did you eat today? A quick list is fine."), at(8, 0), 1)
         assertEquals(State.NEEDS_YOU, feed(scan(q)).attention.single().state)
