@@ -139,9 +139,10 @@ internal fun ChatThread(
     // instead of a second pill below it.
     val liveTools = if (chat.running) tools.filter { it.status in setOf("running", "generating", "error") } else emptyList()
     val timeline = remember(chat.messages, streamingText, reasoningText, liveTools) {
-        chatTimeline(chat.messages + (if (streamingText.isNotBlank() || reasoningText.isNotBlank())
+        // Silent replies ([SILENT], NO_REPLY) and their turn's tool pill are not drawn (QuietChat; display only).
+        chatTimeline(com.nousresearch.hermesmobile.data.QuietChat.hideSilent(chat.messages + (if (streamingText.isNotBlank() || reasoningText.isNotBlank())
             listOf(ChatMessage(role = "assistant", content = streamingText, reasoning = reasoningText, live = true)) else emptyList()) +
-            liveTools.map { ChatMessage(role = "tool", content = it.detail, toolName = it.name, live = true, liveStatus = it.status) })
+            liveTools.map { ChatMessage(role = "tool", content = it.detail, toolName = it.name, live = true, liveStatus = it.status) }))
     }
     val displayRows = remember(timeline) { chatDisplayRows(timeline) }
     // Answered approval cards (kept on this phone), by the key of the row each one follows.
@@ -338,6 +339,7 @@ internal fun ChatThread(
                                     canRetry = entry.row.key == turnEnds.retryKey && !chat.running,
                                     readOnly = chat.readOnly,
                                     voice = voice,
+                                    botName = bot?.profile?.label ?: chat.profile,
                                     onEdit = actions.onEditMessage,
                                     onCopy = copy,
                                     onShare = share,
@@ -471,6 +473,7 @@ private fun ChatTranscriptRow(
     canRetry: Boolean,
     readOnly: Boolean,
     voice: VoiceActions?,
+    botName: String,
     onEdit: (ChatMessage) -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
@@ -481,6 +484,11 @@ private fun ChatTranscriptRow(
     when (val entry = row.entry) {
         is ChatTimelineItem.Message -> {
             val message = entry.message
+            // Staff -> bot messages (ping-ezra, bot DMs, board notices): one thin line, tap for the full text, no edit.
+            com.nousresearch.hermesmobile.data.QuietChat.staffNote(message)?.let { note ->
+                StaffNoteRow(com.nousresearch.hermesmobile.data.QuietChat.label(note, botName), message.content)
+                return
+            }
             val copyable = message.role == "user" && message.content.isNotBlank()
             // A read-only transcript (a Kanban worker's) cannot be edited, retried or branched; copy and share stay.
             val editable = copyable && !readOnly
@@ -501,6 +509,22 @@ private fun ChatTranscriptRow(
         }
         is ChatTimelineItem.Activity -> ChatActivityBlock(entry.steps)
         null -> {}
+    }
+}
+
+/** A staff -> bot message folded to one muted line ("Otto → Ezra · …"); tap opens the full text, tap again folds it. */
+@Composable
+private fun StaffNoteRow(label: String, full: String) {
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(horizontal = 6.dp, vertical = 4.dp)
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (open) SelectionContainer {
+            Text(full.trim(), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = muted)
+        }
     }
 }
 
