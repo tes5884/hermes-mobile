@@ -84,17 +84,20 @@ internal fun BotHomeContent(
     sectionOf: (RoutedBot) -> String,
     routinesDot: com.nousresearch.hermesmobile.data.RoutineFeed.Dot = com.nousresearch.hermesmobile.data.RoutineFeed.Dot.NONE,
     /** Opens the Routines tab; null = no tab (the title stays "Bots"). */
-    onRoutines: (() -> Unit)? = null
+    onRoutines: (() -> Unit)? = null,
+    lastLines: Map<String, String> = emptyMap()
 ) {
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showHidden by remember { mutableStateOf(false) }
     val use24h = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
     val shown = remember(bots, showHidden) { if (showHidden) bots.map { it.copy(profile = it.profile.unhidden()) } else bots }
-    val statuses = remember(shown, sessionDots, botUnread) {
+    val routineWord = stringResource(R.string.routine_post)
+    val statuses = remember(shown, sessionDots, botUnread, lastLines, routineWord) {
         shown.associate { b ->
             val dot = if (b.activeConnection) LiveSessions.dotFor(sessionDots, b.profile.canonicalSession) else SessionDot.NONE
-            b.routeKey to BotHome.status(dot, b.profile.name in botUnread && b.activeConnection, b.profile.activityPreview)
+            b.routeKey to BotHome.status(dot, b.profile.name in botUnread && b.activeConnection, b.profile.activityPreview,
+                bot = b.label, routineWord = routineWord, fallback = lastLines[b.routeKey].orEmpty())
         }
     }
     val summary = remember(statuses, shown) { BotHome.summary(shown.filter { !it.profile.botHidden }.mapNotNull { statuses[it.routeKey] }) }

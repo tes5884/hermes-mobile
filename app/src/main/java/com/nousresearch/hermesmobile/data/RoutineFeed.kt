@@ -29,7 +29,7 @@ object RoutineFeed {
     data class Reply(val atSec: Long, val text: String)
 
     /** What one bot's chat holds, from the rows read so far. */
-    data class BotScan(val sessionId: String, val newestRow: Long, val oldestSec: Long, val raws: List<Raw>, val replies: List<Reply>)
+    data class BotScan(val sessionId: String, val newestRow: Long, val oldestSec: Long, val raws: List<Raw>, val replies: List<Reply>, val lastText: String = "")
 
     /** A job from /api/cron/jobs, as far as the feed cares. */
     data class JobInfo(val profile: String, val name: String, val lastStatus: String, val lastRunSec: Long, val toPhone: Boolean)
@@ -150,7 +150,10 @@ object RoutineFeed {
             newestRow = newest,
             oldestSec = minOf(keep?.oldestSec ?: fromSec, fromSec),
             raws = ((keep?.raws.orEmpty().filter { it.atSec < fromSec }) + raws).filter { it.atSec >= windowStartSec }.distinctBy { it.id },
-            replies = ((keep?.replies.orEmpty().filter { it.atSec < fromSec }) + replies).filter { it.atSec >= windowStartSec }
+            replies = ((keep?.replies.orEmpty().filter { it.atSec < fromSec }) + replies).filter { it.atSec >= windowStartSec },
+            // The home row's fallback when the newest row is a silence token: the newest real message.
+            lastText = fetched.filter(QuietChat::isRealMessage).maxWithOrNull(compareBy<ChatMessage>({ sec(it.timestamp) }, { it.rowId ?: 0L }))
+                ?.content?.trim()?.take(300) ?: keep?.lastText.orEmpty()
         )
     }
 

@@ -138,6 +138,7 @@ fun BotsScreen(
             roomPreviews = groupPreviews,
             loading = botRosterLoading,
             routinesDot = routines?.feed?.dot ?: RoutineFeed.Dot.NONE,
+            lastLines = routines?.lastLines.orEmpty(),
             onRoutines = if (routines == null) null else ({ tab = HomeTab.ROUTINES; routines.onRefresh(false) }),
             actions = BotHomeActions(
                 onMenu = onMenu,

@@ -125,6 +125,8 @@ data class HermesUiState(
     /** The Routines tab (option A): routine results of every bot on this server, as cards. */
     val routineFeed: com.nousresearch.hermesmobile.data.RoutineFeed.Feed = com.nousresearch.hermesmobile.data.RoutineFeed.Feed(),
     val routinesLoading: Boolean = false,
+    /** Each bot's newest real message (routeKey -> text), from the same reads: the home row's line when the newest is [SILENT]. */
+    val botLastLines: Map<String, String> = emptyMap(),
     val messaging: List<MessagingPlatform> = emptyList(),
     val pendingPairing: List<PairingUser> = emptyList(),
     val approvedPairing: List<PairingUser> = emptyList(),
@@ -4605,7 +4607,10 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
                 it.deliveryTargets.any { t -> t.startsWith(com.nousresearch.hermesmobile.data.RoutineFeed.PHONE_TARGET) }
             )
         }
-        uiState = uiState.copy(routineFeed = com.nousresearch.hermesmobile.data.RoutineFeed.build(scans, jobs, routineLocal(), System.currentTimeMillis()))
+        uiState = uiState.copy(
+            routineFeed = com.nousresearch.hermesmobile.data.RoutineFeed.build(scans, jobs, routineLocal(), System.currentTimeMillis()),
+            botLastLines = scans.mapValues { it.value.second.lastText }.filterValues { it.isNotBlank() }
+        )
     }
 
     /** The Routines tab is on screen with these cards needing attention: their dot goes. */

@@ -278,7 +278,8 @@ fun HermesMobileApp(vm: HermesViewModel = viewModel()) {
                             onDismiss = vm::dismissRoutine,
                             onAnswer = vm::answerRoutine,
                             onAskFix = vm::askToFixRoutine,
-                            onOpenBot = vm::openRoutineBot
+                            onOpenBot = vm::openRoutineBot,
+                            lastLines = s.botLastLines
                         ),
                         botUnread = remember(s.botRoster, s.sessions) {
                             s.botRoster.filter { it.activeConnection && com.nousresearch.hermesmobile.data.botIsUnread(it.profile, s.sessions) }

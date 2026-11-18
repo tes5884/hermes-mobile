@@ -47,8 +47,10 @@ object BotHome {
      * One line under the bot's name. A turn waiting on an approval or a question is "needs your OK"; a running turn
      * is "working on"; a finished turn he hasn't read is "waiting on you"; otherwise the newest line, greyed.
      */
-    fun status(dot: SessionDot, unread: Boolean, preview: String): Status {
-        val line = previewLine(preview)
+    fun status(dot: SessionDot, unread: Boolean, preview: String, bot: String = "", routineWord: String = "Routine", fallback: String = ""): Status {
+        // Same rules as the chat: no [SILENT] line, routine and staff messages by their folded label.
+        val shown = QuietChat.previewText(preview, bot, routineWord).ifBlank { QuietChat.previewText(fallback, bot, routineWord) }
+        val line = previewLine(shown)
         return when {
             dot == SessionDot.NEEDS_INPUT -> Status(Kind.NEEDS_OK, line)
             dot == SessionDot.WORKING -> Status(Kind.WORKING, line)

@@ -78,4 +78,33 @@ object QuietChat {
     /** "Otto → Ezra · text", or "Board · t_xxx done". */
     fun label(note: StaffNote, bot: String): String =
         if (note.board) "Board · ${note.summary}" else "${note.sender} → $bot · ${note.summary}".trimEnd(' ', '·')
+
+    private val ROUTINE_PREVIEW = Regex("""^\[(?:End of )?automated routine result id=[0-9a-f]{0,8}(?::\s*"([^"\n]*))?""", RegexOption.IGNORE_CASE)
+    private val WAKE_PREVIEW = Regex("""^\[Cronjob "([^"\n]*)""")
+    private val RESPONSE_PREVIEW = Regex("""^Cronjob Response:\s*([^\n(]*)""")
+
+    /**
+     * A bot's one-line preview (home row / tile), by the chat's own rules (Tzvi 2026-11-18): a silence token is no
+     * message ("" = the row says Idle, or the caller's last real line); a routine result reads "Routine · <name>"; a
+     * staff -> bot message reads by its fold label ("Otto → Ezra · …"); anything else is left as it is.
+     */
+    fun previewText(preview: String, bot: String, routineWord: String = "Routine"): String {
+        val t = preview.trim()
+        if (t in SILENCE) return ""
+        listOf(ROUTINE_PREVIEW, WAKE_PREVIEW, RESPONSE_PREVIEW).forEach { re ->
+            re.find(t)?.let { m ->
+                val name = RoutinePosts.name(m.groupValues.getOrNull(1).orEmpty()).trim().trimEnd('…', '.').trim()
+                return if (name.isBlank()) routineWord else "$routineWord · $name"
+            }
+        }
+        staffNote(ChatMessage(role = "user", content = t))?.let { return label(it, bot) }
+        return preview
+    }
+
+    /** The newest row a person would call a message: Tzvi's own, or a reply that is not a silence token. */
+    fun isRealMessage(m: ChatMessage): Boolean = m.content.isNotBlank() && !m.live && when (m.role) {
+        "user" -> m.displayKind.isBlank() || m.displayKind == "null"
+        "assistant" -> !isSilentReply(m)
+        else -> false
+    }
 }

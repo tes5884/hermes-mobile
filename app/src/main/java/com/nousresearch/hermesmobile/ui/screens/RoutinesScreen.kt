@@ -96,7 +96,9 @@ class RoutinesHome(
     val onDismiss: (Card) -> Unit,
     val onAnswer: (Card, Map<Int, String>) -> Unit,
     val onAskFix: (Card) -> Unit,
-    val onOpenBot: (Card) -> Unit
+    val onOpenBot: (Card) -> Unit,
+    /** Each bot's newest real message (routeKey -> text), for the home row when the newest row is a silence token. */
+    val lastLines: Map<String, String> = emptyMap()
 )
 
 /** What the Routines tab can do. Every send is a tap on a button that says what it sends. */
