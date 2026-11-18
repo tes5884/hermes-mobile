@@ -484,10 +484,13 @@ private fun ChatTranscriptRow(
     when (val entry = row.entry) {
         is ChatTimelineItem.Message -> {
             val message = entry.message
-            // Staff -> bot messages (ping-ezra, bot DMs, board notices): one thin line, tap for the full text, no edit.
-            com.nousresearch.hermesmobile.data.QuietChat.staffNote(message)?.let { note ->
-                StaffNoteRow(com.nousresearch.hermesmobile.data.QuietChat.label(note, botName), message.content)
-                return
+            // Staff -> bot messages (ping-ezra, bot DMs, board notices): one thin line; tapping it draws the ordinary
+            // bubble below (files, edit, copy), since the fold is a guess from the text (Shomer t_d5e6afa5).
+            val note = com.nousresearch.hermesmobile.data.QuietChat.staffNote(message)
+            var noteOpen by androidx.compose.runtime.saveable.rememberSaveable(message.stableKey) { mutableStateOf(false) }
+            if (note != null) {
+                StaffNoteRow(com.nousresearch.hermesmobile.data.QuietChat.label(note, botName)) { noteOpen = !noteOpen }
+                if (!noteOpen) return
             }
             val copyable = message.role == "user" && message.content.isNotBlank()
             // A read-only transcript (a Kanban worker's) cannot be edited, retried or branched; copy and share stay.
@@ -512,20 +515,16 @@ private fun ChatTranscriptRow(
     }
 }
 
-/** A staff -> bot message folded to one muted line ("Otto → Ezra · …"); tap opens the full text, tap again folds it. */
+/** A staff -> bot message folded to one muted line ("Otto → Ezra · …"); tap toggles the ordinary bubble under it. */
 @Composable
-private fun StaffNoteRow(label: String, full: String) {
-    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(
+private fun StaffNoteRow(label: String, onToggle: () -> Unit) {
+    Text(
+        label,
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(horizontal = 6.dp, vertical = 4.dp)
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (open) SelectionContainer {
-            Text(full.trim(), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = muted)
-        }
-    }
+            .clip(RoundedCornerShape(8.dp)).clickable(onClick = onToggle).padding(horizontal = 6.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1, overflow = TextOverflow.Ellipsis
+    )
 }
 
 /** Desktop's message toolbar, shown once under each finished agent answer. */

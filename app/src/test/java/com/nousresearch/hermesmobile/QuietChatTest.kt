@@ -62,4 +62,20 @@ class QuietChatTest {
         assertNull(QuietChat.staffNote(bot("Message from Otto (ping-ezra): x", 1)))
         assertNull(QuietChat.staffNote(user("⏸ [default] @kit Kanban t_1 blocked: needs input", 1)))
     }
+
+    /** Shomer t_d5e6afa5: Tzvi's own stored message that starts like a staff note keeps its files, edit and copy. */
+    @Test fun ownerMessageLookingLikeStaffKeepsFilesAndActions() {
+        val text = "Message from Otto (ping-ezra): please inspect"
+        val withFile = user(text, 1).copy(attachments = listOf("/tmp/report.pdf"), refs = listOf("@file:/tmp/report.pdf"))
+        assertNull(QuietChat.staffNote(withFile))
+        assertNull(QuietChat.staffNote(user(text, 1).copy(attachments = listOf("/tmp/a.png"))))
+        assertNull(QuietChat.staffNote(user(text, 1).copy(refs = listOf("@image:/tmp/a.png"))))
+        // Text alone still folds, but opening the fold draws the ordinary bubble (with edit/copy), not a text copy.
+        val src = java.io.File("src/main/java/com/nousresearch/hermesmobile/ui/screens/ChatThread.kt").readText()
+        val row = src.substringAfter("private fun ChatTranscriptRow(").substringBefore("private fun StaffNoteRow(")
+        assertTrue(row.contains("if (!noteOpen) return"))
+        assertTrue(row.indexOf("if (!noteOpen) return") < row.indexOf("onEdit = if (editable)"))
+        val noteRow = src.substringAfter("private fun StaffNoteRow(").substringBefore("\n}\n")
+        assertTrue("the fold must not render the message itself", !noteRow.contains("content"))
+    }
 }

@@ -48,8 +48,13 @@ object QuietChat {
     private val TASK_ID = Regex("""\bt_[0-9A-Za-z]+\b""")
     const val SNIPPET = 60
 
+    /**
+     * The fold is a guess from the text alone: stored rows carry no sender, so a message Tzvi types that starts the same
+     * way looks the same (Shomer t_d5e6afa5). So it never hides anything: a row with files is never folded, and opening a
+     * fold draws the ordinary bubble (text, files, edit, copy), not a copy of the text.
+     */
     fun staffNote(m: ChatMessage): StaffNote? {
-        if (m.role != "user" || m.live) return null
+        if (m.role != "user" || m.live || m.attachments.isNotEmpty() || m.refs.isNotEmpty()) return null
         val text = m.content.trimStart()
         listOf(PING, BOT_DM).forEach { re ->
             re.find(text)?.let { match -> return StaffNote(match.groupValues[1].trim(), snippet(text.substring(match.range.last + 1)), false) }
