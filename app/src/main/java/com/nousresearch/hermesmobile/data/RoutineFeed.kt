@@ -34,12 +34,17 @@ object RoutineFeed {
     /** A job from /api/cron/jobs, as far as the feed cares. */
     data class JobInfo(val profile: String, val name: String, val lastStatus: String, val lastRunSec: Long, val toPhone: Boolean)
 
-    /** What this phone remembers: seen cards, "Got it", YNAB answers sent from a card, and the texts it sent. */
+    /**
+     * What this phone remembers: seen cards, "Got it", YNAB answers sent from a card, the texts it sent, and the cards
+     * dismissed ([hidden], Tzvi 2026-11-18: "I'm just not doing this today"). Hidden is per card key: a later run of the
+     * same routine is a new key and shows as normal. Nothing is sent anywhere.
+     */
     data class Local(
         val seen: Set<String> = emptySet(),
         val dismissed: Set<String> = emptySet(),
         val answered: Map<String, Map<Int, String>> = emptyMap(),
-        val sent: Set<String> = emptySet()
+        val sent: Set<String> = emptySet(),
+        val hidden: Set<String> = emptySet()
     )
 
     /** A transaction the budget routine asks about: its number in the list, and the categories it suggested. */
@@ -66,7 +71,9 @@ object RoutineFeed {
         /** Only the newest list of a routine can be answered (its numbers are what the bot expects next). */
         val answerable: Boolean = false,
         val answered: Map<Int, String> = emptyMap(),
-        val dismissed: Boolean = false
+        val dismissed: Boolean = false,
+        /** Dismissed (swipe or the sheet's Dismiss): out of the sections, the counts and the dot; only under "Show dismissed". */
+        val hidden: Boolean = false
     ) {
         val open: Boolean get() = state == State.FAILED || state == State.NEEDS_YOU
         val unanswered: List<Question> get() = questions.filter { it.n !in answered }
@@ -84,9 +91,11 @@ object RoutineFeed {
         val needYou: Int = 0,
         val failed: Int = 0,
         val ran: Int = 0,
-        val dot: Dot = Dot.NONE
+        val dot: Dot = Dot.NONE,
+        /** Cards dismissed on this phone, newest first (the "Show dismissed" list). */
+        val hidden: List<Card> = emptyList()
     ) {
-        val all: List<Card> get() = attention + today + overnight + yesterday + quiet.flatMap { it.cards }
+        val all: List<Card> get() = attention + today + overnight + yesterday + quiet.flatMap { it.cards } + hidden
         val empty: Boolean get() = attention.isEmpty() && today.isEmpty() && overnight.isEmpty() && yesterday.isEmpty() && quiet.isEmpty()
     }
 
@@ -338,7 +347,8 @@ object RoutineFeed {
                     )
                     i++
                 }
-                val (quietCards, loud) = routineCards.partition { it.kind == Kind.QUIET && it.state == State.OK }
+                val (quietCards, loud) = routineCards.map { it.copy(hidden = it.key in local.hidden) }
+                    .partition { it.kind == Kind.QUIET && it.state == State.OK }
                 cards += loud
                 if (quietCards.isNotEmpty()) quiet += Quiet(routeKey, profile, quietCards.first().name, quietCards.size, quietCards.maxOf { it.atSec }, quietCards.sortedByDescending { it.atSec })
             }
@@ -348,6 +358,18 @@ object RoutineFeed {
                 .filter { j -> quiet.none { it.routeKey == routeKey && sameName(it.name, j.name) } }
                 .forEach { j -> quiet += Quiet(routeKey, profile, RoutinePosts.name(j.name), 0, j.lastRunSec, emptyList()) }
         }
+        // What ran today counts every result, dismissed or not.
+        val ranToday = cards.filter { it.atSec >= w.todaySec }.sumOf { it.count } +
+            quiet.sumOf { q -> if (q.cards.isEmpty()) (if (q.lastSec >= w.todaySec) 1 else 0) else q.cards.count { it.atSec >= w.todaySec } }
+        // Dismissed cards leave the sections, the counts and the dot. A quiet line keeps only its other runs (a line
+        // for a job that sent nothing has no cards and stays).
+        val hidden = (cards + quiet.flatMap { it.cards }).filter { it.hidden }.sortedByDescending { it.atSec }
+        cards.removeAll { it.hidden }
+        val quietShown = quiet.mapNotNull { q ->
+            if (q.cards.none { it.hidden }) q
+            else q.cards.filter { !it.hidden }.takeIf { it.isNotEmpty() }?.let { left -> q.copy(cards = left, runs = left.size, lastSec = left.maxOf { it.atSec }) }
+        }
+        quiet.clear(); quiet += quietShown
         val attention = cards.filter { it.open }.sortedWith(compareBy<Card> { if (it.state == State.FAILED) 0 else 1 }.thenByDescending { it.atSec })
         val rest = cards.filter { !it.open }.sortedByDescending { it.atSec }
         val unseen = attention.filter { it.key !in local.seen }
@@ -359,13 +381,13 @@ object RoutineFeed {
             quiet = quiet.sortedByDescending { it.lastSec },
             needYou = attention.count { it.state == State.NEEDS_YOU },
             failed = attention.count { it.state == State.FAILED },
-            ran = cards.filter { it.atSec >= w.todaySec }.sumOf { it.count } +
-                quiet.sumOf { q -> if (q.cards.isEmpty()) (if (q.lastSec >= w.todaySec) 1 else 0) else q.cards.count { it.atSec >= w.todaySec } },
+            ran = ranToday,
             dot = when {
                 unseen.any { it.state == State.FAILED } -> Dot.FAILED
                 unseen.isNotEmpty() -> Dot.NEEDS_YOU
                 else -> Dot.NONE
-            }
+            },
+            hidden = hidden
         )
     }
 
@@ -377,6 +399,7 @@ object RoutineFeed {
             today = feed.today.filter(::ok),
             overnight = feed.overnight.filter(::ok),
             yesterday = feed.yesterday.filter(::ok),
+            hidden = feed.hidden.filter(::ok),
             quiet = if (state != null) emptyList() else feed.quiet.filter { routeKey == null || it.routeKey == routeKey }
         )
     }

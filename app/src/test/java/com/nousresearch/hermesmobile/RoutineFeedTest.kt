@@ -267,9 +267,70 @@ class RoutineFeedTest {
     }
 
     @Test fun localStateRoundTrips() {
-        val local = RoutineFeed.Local(setOf("a#1", "a#2"), setOf("a#3"), mapOf("a#4" to mapOf(1 to "Groceries", 3 to "skip")), setOf("1 Groceries"))
+        val local = RoutineFeed.Local(setOf("a#1", "a#2"), setOf("a#3"), mapOf("a#4" to mapOf(1 to "Groceries", 3 to "skip")), setOf("1 Groceries"), setOf("a#5"))
         assertEquals(local, RoutineStore.decode(RoutineStore.encode(local)))
         assertEquals(RoutineFeed.Local(), RoutineStore.decode(null))
+        // A store written before dismiss existed still loads, with nothing hidden.
+        assertEquals(emptySet<String>(), RoutineStore.decode("""{"seen":["a#1"],"dismissed":[],"sent":[],"answered":{}}""").hidden)
+    }
+
+    @Test fun aDismissedCardLeavesTheFeedAndTheDot() {
+        // Tzvi 2026-11-18: "I'm just not doing this today" on the YNAB card.
+        val s = scan(
+            bot(labelled("Morning budget questions (YNAB)", "7a1d2de4", ynab), at(7, 45), 10),
+            bot(labelled("Staff board digest", "5c546667", "Staff board, last 24 h\n\nDone:\n- otto: list"), at(7, 50), 11)
+        )
+        val key = "c::ezra#7a1d2de4"
+        val f = feed(s, local = RoutineFeed.Local(hidden = setOf(key)))
+        assertTrue(f.attention.isEmpty())
+        assertEquals(0, f.needYou)
+        assertEquals(RoutineFeed.Dot.NONE, f.dot)
+        assertEquals(listOf(key), f.hidden.map { it.key })
+        assertTrue(f.hidden.single().hidden)
+        // Still findable (the sheet opens it from "Show dismissed"), and the digest is untouched.
+        assertTrue(f.all.any { it.key == key })
+        assertEquals(listOf("Staff board digest"), f.today.map { it.name })
+        // What ran today still counts it.
+        assertEquals(feed(s).ran, f.ran)
+        // Undo: back as before.
+        assertEquals(feed(s), feed(s, local = RoutineFeed.Local(hidden = emptySet())))
+    }
+
+    @Test fun theNextRunOfADismissedRoutineShowsAsNormal() {
+        val first = bot(labelled("Morning budget questions (YNAB)", "7a1d2de4", ynab), at(7, 45, -1), 10)
+        val next = bot(labelled("Morning budget questions (YNAB)", "9b2e3f50", ynab.replace("Wed Nov 18", "Thu Nov 19")), at(7, 45), 20)
+        val f = feed(scan(first, next), local = RoutineFeed.Local(hidden = setOf("c::ezra#7a1d2de4")))
+        assertEquals(listOf("c::ezra#9b2e3f50"), f.attention.map { it.key })
+        assertEquals(State.NEEDS_YOU, f.attention.single().state)
+        assertEquals(RoutineFeed.Dot.NEEDS_YOU, f.dot)
+        // A failure streak that grows after it was dismissed is a new card too (keyed by its newest failure).
+        val fail = "⚠️ zelle-apply failed (exit 1)."
+        val one = bot(labelled("zelle-apply", "00000001", fail), at(4, 0), 1)
+        val two = bot(labelled("zelle-apply", "00000002", fail + " again"), at(5, 0), 2)
+        val hiddenOne = RoutineFeed.Local(hidden = setOf("c::ezra#00000001"))
+        assertTrue(feed(scan(one), local = hiddenOne).attention.isEmpty())
+        assertEquals(RoutineFeed.Dot.FAILED, feed(scan(one, two), local = hiddenOne).dot)
+    }
+
+    @Test fun aDismissedQuietRunLeavesItsLine() {
+        val q1 = bot(labelled("Inbox rules", "11111111", "Nothing new."), at(6, 0), 1)
+        val q2 = bot(labelled("Inbox rules", "22222222", "Nothing new today."), at(8, 0), 2)
+        val f = feed(scan(q1, q2), local = RoutineFeed.Local(hidden = setOf("c::ezra#22222222")))
+        assertEquals(1, f.quiet.single().runs)
+        assertEquals(listOf("c::ezra#11111111"), f.quiet.single().cards.map { it.key })
+        assertTrue(feed(scan(q1), local = RoutineFeed.Local(hidden = setOf("c::ezra#11111111"))).quiet.isEmpty())
+    }
+
+    @Test fun dismissIsLocalAndSendsNothing() {
+        val vm = src("HermesViewModel.kt")
+        val hide = vm.substringAfter("fun hideRoutine(").substringBefore("\n    }\n")
+        assertTrue(hide.contains("saveRoutineLocal(local.copy(hidden ="))
+        assertFalse(hide.contains("send") || hide.contains("enqueue") || hide.contains("openBot") || hide.contains("rest."))
+        val screen = src("ui/screens/RoutinesScreen.kt")
+        // Swipe either way, the sheet's button, and Undo all go through onHide.
+        assertTrue(screen.contains("SwipeAway(card, onHide = hide)"))
+        assertTrue(screen.contains("if (r == SnackbarResult.ActionPerformed) actions.onHide(card, false)"))
+        assertTrue(screen.contains("onHide = { if (card.hidden) { actions.onHide(card, false); sheet = null } else hide(card) }"))
     }
 
     // Wiring guards: the send path is the Talk-to slot plus the outbox, and the chat fold opens the full post.

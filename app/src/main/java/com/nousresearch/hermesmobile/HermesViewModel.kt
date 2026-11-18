@@ -4626,6 +4626,16 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         saveRoutineLocal(local.copy(dismissed = local.dismissed + card.key))
     }
 
+    /**
+     * Dismiss (swipe or the sheet's button) or its Undo / Restore: the card leaves or rejoins the feed and the dot. On
+     * this phone only: nothing is sent to the bot or anywhere else. Per card key, so the routine's next run still shows.
+     */
+    fun hideRoutine(card: com.nousresearch.hermesmobile.data.RoutineFeed.Card, hide: Boolean) {
+        val local = routineLocal()
+        if ((card.key in local.hidden) == hide) return
+        saveRoutineLocal(local.copy(hidden = if (hide) local.hidden - card.key + card.key else local.hidden - card.key))
+    }
+
     private fun routineBot(card: com.nousresearch.hermesmobile.data.RoutineFeed.Card): RoutedBot? =
         uiState.botRoster.firstOrNull { it.routeKey == card.routeKey && it.activeConnection }
 

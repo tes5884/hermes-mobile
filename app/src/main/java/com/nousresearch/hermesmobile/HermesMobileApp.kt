@@ -276,6 +276,7 @@ fun HermesMobileApp(vm: HermesViewModel = viewModel()) {
                             onRefresh = vm::refreshRoutines,
                             onSeen = vm::markRoutinesSeen,
                             onDismiss = vm::dismissRoutine,
+                            onHide = vm::hideRoutine,
                             onAnswer = vm::answerRoutine,
                             onAskFix = vm::askToFixRoutine,
                             onOpenBot = vm::openRoutineBot,

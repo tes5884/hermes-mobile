@@ -70,4 +70,11 @@
         <item quantity="other">%d transactions need a category.</item>
     </plurals>
     <string name="routines_more">+%d more</string>
+    <!-- Dismiss a card (Tzvi 2026-11-18): phone-only -->
+    <string name="routines_dismiss">Dismiss</string>
+    <string name="routines_dismissed_snack">Dismissed: %s</string>
+    <string name="routines_undo">Undo</string>
+    <string name="routines_show_dismissed">Show dismissed (%d)</string>
+    <string name="routines_hide_dismissed">Hide dismissed</string>
+    <string name="routines_restore">Restore</string>
 </resources>

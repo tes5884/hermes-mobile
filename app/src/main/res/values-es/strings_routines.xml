@@ -69,4 +69,10 @@
         <item quantity="other">%d transacciones necesitan categoría.</item>
     </plurals>
     <string name="routines_more">+%d más</string>
+    <string name="routines_dismiss">Descartar</string>
+    <string name="routines_dismissed_snack">Descartada: %s</string>
+    <string name="routines_undo">Deshacer</string>
+    <string name="routines_show_dismissed">Mostrar descartadas (%d)</string>
+    <string name="routines_hide_dismissed">Ocultar descartadas</string>
+    <string name="routines_restore">Restaurar</string>
 </resources>

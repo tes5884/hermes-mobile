@@ -121,6 +121,7 @@ fun BotsScreen(
                 onRefresh = { routines.onRefresh(true) },
                 onSeen = routines.onSeen,
                 onDismiss = routines.onDismiss,
+                onHide = routines.onHide,
                 onAnswer = routines.onAnswer,
                 onAskFix = routines.onAskFix,
                 onOpenBot = routines.onOpenBot,

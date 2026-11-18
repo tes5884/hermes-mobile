@@ -28,7 +28,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +52,7 @@ import com.nousresearch.hermesmobile.ui.components.MarkdownLite
 import com.nousresearch.hermesmobile.ui.components.ProfileAvatar
 import com.nousresearch.hermesmobile.ui.theme.HermesTokens
 import com.nousresearch.hermesmobile.ui.theme.hermes
+import kotlinx.coroutines.launch
 
 /** The two tabs at the top of the start page (Tzvi 2026-11-18, option A). */
 enum class HomeTab { BOTS, ROUTINES }
@@ -94,6 +97,8 @@ class RoutinesHome(
     val onRefresh: (Boolean) -> Unit,
     val onSeen: (Collection<String>) -> Unit,
     val onDismiss: (Card) -> Unit,
+    /** Dismiss (true) or Undo/Restore (false): on this phone only. */
+    val onHide: (Card, Boolean) -> Unit,
     val onAnswer: (Card, Map<Int, String>) -> Unit,
     val onAskFix: (Card) -> Unit,
     val onOpenBot: (Card) -> Unit,
@@ -108,6 +113,7 @@ internal class RoutineUiActions(
     val onRefresh: () -> Unit,
     val onSeen: (Collection<String>) -> Unit,
     val onDismiss: (Card) -> Unit,
+    val onHide: (Card, Boolean) -> Unit,
     val onAnswer: (Card, Map<Int, String>) -> Unit,
     val onAskFix: (Card) -> Unit,
     val onOpenBot: (Card) -> Unit,
@@ -135,13 +141,31 @@ internal fun RoutinesContent(
     val attentionKeys = remember(feed) { feed.attention.map { it.key } }
     LaunchedEffect(attentionKeys) { actions.onSeen(attentionKeys) }
     androidx.activity.compose.BackHandler(onBack = actions.onBots)
+    // Dismiss (swipe or the sheet's button): gone from the feed at once, Undo for a few seconds. Phone-only.
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var showHidden by rememberSaveable { mutableStateOf(false) }
+    val dismissedLabel = stringResource(R.string.routines_dismissed_snack)
+    val undoLabel = stringResource(R.string.routines_undo)
+    val hide: (Card) -> Unit = { card ->
+        actions.onHide(card, true)
+        if (sheet == card.key) sheet = null
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            val r = snackbar.showSnackbar(dismissedLabel.format(card.name), actionLabel = undoLabel, withDismissAction = false, duration = SnackbarDuration.Short)
+            if (r == SnackbarResult.ActionPerformed) actions.onHide(card, false)
+        }
+    }
 
     val cardOf: @Composable (Card) -> Unit = { card ->
         val bot = botsByKey[card.routeKey]
         if (bot != null) LaunchedEffect(bot.profile.name, bot.profile.hasAvatar) { actions.onEnsureAvatar(bot.profile) }
-        RoutineCardView(card, bot, bot?.let { avatarAssets[it.profile.name] }, use24h, chief?.label, onOpen = { sheet = card.key }, actions = actions)
+        SwipeAway(card, onHide = hide) {
+            RoutineCardView(card, bot, bot?.let { avatarAssets[it.profile.name] }, use24h, chief?.label, onOpen = { sheet = card.key }, actions = actions)
+        }
     }
 
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
         item(key = "header") {
             Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp)) {
@@ -186,7 +210,7 @@ internal fun RoutinesContent(
             }
         }
         if (loading && feed.empty) item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) }
-        if (!loading && shown.empty) item(key = "empty") {
+        if (!loading && shown.empty && shown.hidden.isEmpty()) item(key = "empty") {
             Text(stringResource(R.string.routines_empty), Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
                 style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -203,11 +227,80 @@ internal fun RoutinesContent(
         if (shown.quiet.isNotEmpty()) item(key = "quiet") {
             QuietGroup(shown.quiet, botsByKey, use24h, onOpen = { sheet = it.key })
         }
+        if (shown.hidden.isNotEmpty()) {
+            item(key = "hidden-toggle") {
+                TextButton(onClick = { showHidden = !showHidden }, Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Icon(if (showHidden) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (showHidden) stringResource(R.string.routines_hide_dismissed) else stringResource(R.string.routines_show_dismissed, shown.hidden.size),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (showHidden) items(shown.hidden, key = { "x:" + it.key }) { card ->
+                DismissedRow(card, botsByKey[card.routeKey], use24h, onOpen = { sheet = card.key }, onRestore = { actions.onHide(card, false) })
+            }
+        }
+    }
+    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
     }
 
     sheetCard?.let { card ->
         val bot = botsByKey[card.routeKey]
-        RoutineSheet(card, bot, bot?.let { avatarAssets[it.profile.name] }, use24h, chief?.label, onDismiss = { sheet = null }, actions = actions)
+        RoutineSheet(card, bot, bot?.let { avatarAssets[it.profile.name] }, use24h, chief?.label, onDismiss = { sheet = null }, actions = actions,
+            onHide = { if (card.hidden) { actions.onHide(card, false); sheet = null } else hide(card) })
+    }
+}
+
+/**
+ * A card swipes away either way (Tzvi 2026-11-18). The feed drops it at once; Undo brings it back as a fresh row, so
+ * the box state is not reused. TalkBack gets the same as a custom action.
+ */
+@Composable
+private fun SwipeAway(card: Card, onHide: (Card) -> Unit, content: @Composable () -> Unit) {
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val state = rememberSwipeToDismissBoxState()
+    val label = stringResource(R.string.routines_dismiss)
+    SwipeToDismissBox(
+        state = state,
+        modifier = Modifier.semantics { customActions = listOf(CustomAccessibilityAction(label) { onHide(card); true }) },
+        onDismiss = { value ->
+            if (value != SwipeToDismissBoxValue.Settled) {
+                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm)
+                onHide(card)
+            } else scope.launch { state.reset() }
+        },
+        backgroundContent = {
+            val active = state.dismissDirection != SwipeToDismissBoxValue.Settled
+            val start = state.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 6.dp).clip(RoundedCornerShape(18.dp))
+                    .background(if (active) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent).padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (start) Arrangement.Start else Arrangement.End
+            ) {
+                if (active) {
+                    Icon(Icons.Default.Close, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(8.dp))
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    ) { content() }
+}
+
+/** One dismissed card under "Show dismissed": name · bot · time, tap to read, Restore to put it back. */
+@Composable
+private fun DismissedRow(card: Card, bot: RoutedBot?, use24h: Boolean, onOpen: () -> Unit, onRestore: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(card.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(cardMeta(card, bot, use24h), style = MaterialTheme.typography.bodySmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f))
+        }
+        TextButton(onClick = onRestore) { Text(stringResource(R.string.routines_restore)) }
     }
 }
 
@@ -432,7 +525,7 @@ private fun QuietGroup(quiet: List<RoutineFeed.Quiet>, botsByKey: Map<String, Ro
  * its suggested categories as chips, Skip and Other…; "Send N answers" sends only the rows tapped, as one message.
  */
 @Composable
-private fun RoutineSheet(card: Card, bot: RoutedBot?, avatar: String?, use24h: Boolean, chiefLabel: String?, onDismiss: () -> Unit, actions: RoutineUiActions) {
+private fun RoutineSheet(card: Card, bot: RoutedBot?, avatar: String?, use24h: Boolean, chiefLabel: String?, onDismiss: () -> Unit, actions: RoutineUiActions, onHide: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val picks = remember(card.key) { mutableStateMapOf<Int, String>() }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = MaterialTheme.colorScheme.surface) {
@@ -476,6 +569,12 @@ private fun RoutineSheet(card: Card, bot: RoutedBot?, avatar: String?, use24h: B
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
+                // Dismiss for people who don't swipe (Tzvi 2026-11-18); on a dismissed card, Restore. Phone-only.
+                TextButton(onClick = onHide, Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp)) {
+                    Icon(if (card.hidden) Icons.Default.Restore else Icons.Default.Close, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(if (card.hidden) R.string.routines_restore else R.string.routines_dismiss), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

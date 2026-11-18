@@ -28,6 +28,7 @@ class RoutineStore(context: Context) {
             put("seen", JSONArray(local.seen.toList().takeLast(MAX_KEYS)))
             put("dismissed", JSONArray(local.dismissed.toList().takeLast(MAX_KEYS)))
             put("sent", JSONArray(local.sent.toList().takeLast(MAX_SENT)))
+            put("hidden", JSONArray(local.hidden.toList().takeLast(MAX_KEYS)))
             put("answered", JSONObject().apply {
                 local.answered.entries.toList().takeLast(MAX_KEYS).forEach { (key, picks) ->
                     put(key, JSONObject().apply { picks.forEach { (n, v) -> put(n.toString(), v) } })
@@ -49,7 +50,7 @@ class RoutineStore(context: Context) {
                     answered[key] = picks.keys().asSequence().mapNotNull { n -> n.toIntOrNull()?.let { it to picks.optString(n) } }.toMap()
                 }
             }
-            return RoutineFeed.Local(strings("seen"), strings("dismissed"), answered, strings("sent"))
+            return RoutineFeed.Local(strings("seen"), strings("dismissed"), answered, strings("sent"), strings("hidden"))
         }
     }
 }
