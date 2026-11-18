@@ -261,6 +261,9 @@ object RoutineFeed {
 
     private val OK_STATUS = setOf("ok", "success", "succeeded", "completed", "complete", "done", "delivered")
 
+    /** The same text again within this many seconds is a replay of one run (the wake copy uses the same window). */
+    const val REPLAY_SEC = 600L
+
     data class Window(val yesterdaySec: Long, val todaySec: Long, val morningSec: Long, val eveningSec: Long)
 
     /** Start of yesterday, start of today, 05:00 today ("Earlier today" from here) and 20:00 yesterday ("Overnight" from here). */
@@ -293,10 +296,14 @@ object RoutineFeed {
             kept.groupBy { norm(it.name) }.forEach { (_, runsUnsorted) ->
                 val runs = runsUnsorted.sortedBy { it.atSec }
                 // A replay (the same run again, or the same text back to back) is one result. Only the result right
-                // before counts: failed -> OK -> the same failed text is three results in that order, not two.
+                // before counts: failed -> OK -> the same failed text is three results in that order, not two. Same
+                // text is a replay only within REPLAY_SEC: yesterday's run and today's with identical words are two
+                // results with their own keys (dismissing yesterday's must not hide today's).
                 val unique = mutableListOf<Pair<Raw, MutableList<Raw>>>()
                 runs.forEach { r ->
-                    val twin = unique.lastOrNull()?.takeIf { (first, group) -> first.text == r.text || group.any { it.id == r.id } }
+                    val twin = unique.lastOrNull()?.takeIf { (first, group) ->
+                        group.any { it.id == r.id } || (first.text == r.text && r.atSec - group.maxOf { it.atSec } <= REPLAY_SEC)
+                    }
                     if (twin != null) twin.second += r else unique += r to mutableListOf(r)
                 }
                 val job = jobs.firstOrNull { it.profile == profile && sameName(it.name, runs.first().name) }

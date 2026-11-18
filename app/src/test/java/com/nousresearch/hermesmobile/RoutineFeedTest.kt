@@ -312,6 +312,36 @@ class RoutineFeedTest {
         assertEquals(RoutineFeed.Dot.FAILED, feed(scan(one, two), local = hiddenOne).dot)
     }
 
+    @Test fun todaysRunWithYesterdaysExactWordsIsNewAfterYesterdaysWasDismissed() {
+        // Shomer t_43b23734: A yesterday (dismissed), B today, identical output: B is its own Needs-you card.
+        val ask = "Evening check-in: what did you eat today? A quick list is fine."
+        val a = bot(labelled("Evening check-in", "aaaa0001", ask), at(8, 0, -1), 1)
+        val b = bot(labelled("Evening check-in", "bbbb0002", ask), at(8, 0), 2)
+        val hiddenA = RoutineFeed.Local(hidden = setOf("c::ezra#aaaa0001"))
+        val f = feed(scan(a, b), local = hiddenA)
+        assertEquals(listOf("c::ezra#bbbb0002"), f.attention.map { it.key })
+        assertEquals(setOf("c::ezra#bbbb0002"), f.attention.single().keys)
+        assertEquals(State.NEEDS_YOU, f.attention.single().state)
+        assertEquals(1, f.needYou)
+        assertEquals(RoutineFeed.Dot.NEEDS_YOU, f.dot)
+        assertEquals(listOf("c::ezra#aaaa0001"), f.hidden.map { it.key })
+        // Without the dismiss, both days show (yesterday's is still open, nothing replied to it).
+        assertEquals(listOf("c::ezra#bbbb0002", "c::ezra#aaaa0001"), feed(scan(a, b)).attention.map { it.key })
+        // A replay of one run (same words minutes later, or the same id again) is still one card, hidden together.
+        val replay = bot(labelled("Evening check-in", "cccc0003", ask), at(8, 5), 3)
+        val sameId = bot(labelled("Evening check-in", "bbbb0002", ask), at(9, 30), 4)
+        val r = feed(scan(b, replay, sameId))
+        assertEquals(setOf("c::ezra#bbbb0002", "c::ezra#cccc0003"), r.attention.single().keys)
+        assertTrue(feed(scan(b, replay, sameId), local = RoutineFeed.Local(hidden = setOf("c::ezra#bbbb0002"))).attention.isEmpty())
+        // The same budget list on two days: today's is the answerable Needs-you card even with yesterday's dismissed.
+        val y1 = bot(labelled("Morning budget questions (YNAB)", "11111111", ynab), at(7, 45, -1), 5)
+        val y2 = bot(labelled("Morning budget questions (YNAB)", "22222222", ynab), at(7, 45), 6)
+        val yf = feed(scan(y1, y2), local = RoutineFeed.Local(hidden = setOf("c::ezra#11111111")))
+        assertEquals(listOf("c::ezra#22222222"), yf.attention.map { it.key })
+        assertTrue(yf.attention.single().answerable)
+        assertEquals(RoutineFeed.Dot.NEEDS_YOU, yf.dot)
+    }
+
     @Test fun aDismissedQuietRunLeavesItsLine() {
         val q1 = bot(labelled("Inbox rules", "11111111", "Nothing new."), at(6, 0), 1)
         val q2 = bot(labelled("Inbox rules", "22222222", "Nothing new today."), at(8, 0), 2)
