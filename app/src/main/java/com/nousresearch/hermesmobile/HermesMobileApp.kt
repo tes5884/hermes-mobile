@@ -270,6 +270,16 @@ fun HermesMobileApp(vm: HermesViewModel = viewModel()) {
                         onDisbandGroup = vm::disbandGroup,
                         groupUnread = s.groupUnread,
                         groupPreviews = s.groupPreviews,
+                        routines = com.nousresearch.hermesmobile.ui.screens.RoutinesHome(
+                            feed = s.routineFeed,
+                            loading = s.routinesLoading,
+                            onRefresh = vm::refreshRoutines,
+                            onSeen = vm::markRoutinesSeen,
+                            onDismiss = vm::dismissRoutine,
+                            onAnswer = vm::answerRoutine,
+                            onAskFix = vm::askToFixRoutine,
+                            onOpenBot = vm::openRoutineBot
+                        ),
                         botUnread = remember(s.botRoster, s.sessions) {
                             s.botRoster.filter { it.activeConnection && com.nousresearch.hermesmobile.data.botIsUnread(it.profile, s.sessions) }
                                 .map { it.profile.name }.toSet()

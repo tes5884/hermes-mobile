@@ -1,0 +1,72 @@
+<resources>
+    <string name="routines_tab">Rutinas</string>
+    <string name="routines_not_sent">No enviado: no se pudo guardar el mensaje</string>
+    <string name="routines_today">Hoy</string>
+    <plurals name="routines_summary_failed">
+        <item quantity="one">%d falló</item>
+        <item quantity="other">%d fallaron</item>
+    </plurals>
+    <plurals name="routines_summary_ran">
+        <item quantity="one">%d se ejecutó</item>
+        <item quantity="other">%d se ejecutaron</item>
+    </plurals>
+    <string name="routines_filter_all">Todas</string>
+    <string name="routines_filter_needs">Te necesitan</string>
+    <string name="routines_filter_failed">Fallidas</string>
+    <string name="routines_section_attention">Requieren atención</string>
+    <string name="routines_section_today">Hoy, antes</string>
+    <string name="routines_section_overnight">Durante la noche</string>
+    <string name="routines_section_yesterday">Ayer</string>
+    <string name="routines_section_quiet">Sin novedades</string>
+    <string name="routines_quiet_title">Se ejecutaron sin novedades</string>
+    <plurals name="routines_quiet_count">
+        <item quantity="one">%d rutina</item>
+        <item quantity="other">%d rutinas</item>
+    </plurals>
+    <plurals name="routines_quiet_runs">
+        <item quantity="one">%d ejecución, sin novedades</item>
+        <item quantity="other">%d ejecuciones, sin novedades</item>
+    </plurals>
+    <string name="routines_quiet_ran">se ejecutó %s, no envió nada</string>
+    <string name="routines_state_needs">Te necesita</string>
+    <string name="routines_state_failed">Falló</string>
+    <string name="routines_state_failed_n">Falló %d×</string>
+    <string name="routines_back_since">Normal otra vez desde %s</string>
+    <string name="routines_ran_fine">Funcionó bien a las %s</string>
+    <string name="routines_ask_fix">Pedir a %s que lo arregle</string>
+    <string name="routines_see_details">Ver detalles</string>
+    <string name="routines_got_it">Entendido</string>
+    <string name="routines_show_all">Ver todo</string>
+    <string name="routines_reply_to">Responder a %s</string>
+    <plurals name="routines_pick">
+        <item quantity="one">Elegir categoría (%d)</item>
+        <item quantity="other">Elegir categorías (%d)</item>
+    </plurals>
+    <string name="routines_open_chat">Abrir en el chat</string>
+    <plurals name="routines_send">
+        <item quantity="one">Enviar %d respuesta</item>
+        <item quantity="other">Enviar %d respuestas</item>
+    </plurals>
+    <string name="routines_send_hint">Se envía a %s como una sola respuesta. Las que falten se quedan aquí.</string>
+    <string name="routines_skip">Omitir</string>
+    <string name="routines_other">Otra…</string>
+    <string name="routines_other_hint">Categoría</string>
+    <string name="routines_change">Cambiar</string>
+    <string name="routines_sent">enviado</string>
+    <string name="routines_older_list">Llegó una lista más nueva. Responde esa.</string>
+    <string name="routines_empty">Nada de las rutinas desde ayer.</string>
+    <string name="routines_refresh">Actualizar</string>
+    <string name="routines_fold_failed">falló</string>
+    <string name="routines_fold_needs">te necesita</string>
+    <plurals name="routines_fold_questions">
+        <item quantity="one">%d te necesita</item>
+        <item quantity="other">%d te necesitan</item>
+    </plurals>
+    <string name="routines_wake">enviado a %s para revisar</string>
+    <string name="routines_close">Cerrar</string>
+    <plurals name="routines_need_category">
+        <item quantity="one">%d transacción necesita categoría.</item>
+        <item quantity="other">%d transacciones necesitan categoría.</item>
+    </plurals>
+    <string name="routines_more">+%d más</string>
+</resources>

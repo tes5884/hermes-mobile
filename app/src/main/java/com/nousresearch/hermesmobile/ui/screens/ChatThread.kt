@@ -50,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.nousresearch.hermesmobile.CommandOutput
 import com.nousresearch.hermesmobile.R
@@ -495,12 +496,29 @@ private fun ChatTranscriptRow(
             val copyable = message.role == "user" && message.content.isNotBlank()
             // A read-only transcript (a Kanban worker's) cannot be edited, retried or branched; copy and share stay.
             val editable = copyable && !readOnly
-            // A routine's result (plugin patch) is drawn as an automation post, its two label lines hidden.
+            // The gateway's agent-wake copy of a routine run (display_kind internal_notification, not Tzvi's words):
+            // one line like a routine result; tapping it draws the ordinary bubble under it (Routines tab, 2026-11-18).
+            val wake = com.nousresearch.hermesmobile.data.RoutineFeed.wake(message)
+                ?.takeIf { !com.nousresearch.hermesmobile.data.RoutineFeed.isRelay(it.first) }
+            if (wake != null) {
+                var wakeOpen by androidx.compose.runtime.saveable.rememberSaveable(message.stableKey + ":wake") { mutableStateOf(false) }
+                RoutineFoldRow(wake.first, androidx.compose.ui.res.stringResource(R.string.routines_wake, botName), com.nousresearch.hermesmobile.data.RoutineFeed.Kind.NEWS,
+                    message.timestamp, wakeOpen) { wakeOpen = !wakeOpen }
+                if (!wakeOpen) return
+            }
+            // A routine's result (plugin patch) folds to one line (name · status · time); tapping it opens the post.
             val routine = message.role == "assistant" && com.nousresearch.hermesmobile.data.RoutinePosts.hasRoutine(message.content)
             Column {
                 if (routine) com.nousresearch.hermesmobile.data.RoutinePosts.parts(message.content).forEach { part ->
                     if (part.routine == null) ChatMessageBubble(message.copy(content = part.text))
-                    else com.nousresearch.hermesmobile.ui.components.RoutinePostCard(part.routine) { ChatMessageBubble(message.copy(content = part.text, reasoning = "")) }
+                    else {
+                        val fold = com.nousresearch.hermesmobile.data.RoutineFeed.fold(part.routine, part.text)
+                        var partOpen by androidx.compose.runtime.saveable.rememberSaveable(message.stableKey + ":" + part.id) { mutableStateOf(false) }
+                        if (fold != null) RoutineFoldRow(fold.name, routineFoldStatus(fold), fold.kind, message.timestamp, partOpen) { partOpen = !partOpen }
+                        if (fold == null || partOpen) com.nousresearch.hermesmobile.ui.components.RoutinePostCard(part.routine) {
+                            ChatMessageBubble(message.copy(content = com.nousresearch.hermesmobile.data.RoutineFeed.body(part.text), reasoning = ""))
+                        }
+                    }
                 }
                 else ChatMessageBubble(
                     message,
@@ -512,6 +530,50 @@ private fun ChatTranscriptRow(
         }
         is ChatTimelineItem.Activity -> ChatActivityBlock(entry.steps)
         null -> {}
+    }
+}
+
+/** The status words after a folded routine's name: "failed", "3 need you", "needs you", or none. */
+@Composable
+private fun routineFoldStatus(fold: RoutineFeed.Fold): String = when {
+    fold.kind == RoutineFeed.Kind.FAILED -> stringResource(R.string.routines_fold_failed)
+    fold.questions > 0 -> pluralStringResource(R.plurals.routines_fold_questions, fold.questions, fold.questions)
+    fold.kind == RoutineFeed.Kind.ASKS -> stringResource(R.string.routines_fold_needs)
+    else -> ""
+}
+
+/**
+ * A routine result folded to one line in its bot's chat (Nova R7): clock, name, status, time; red when it failed,
+ * orange when it asks something. Tap toggles the full post under it; nothing is hidden for good.
+ */
+@Composable
+private fun RoutineFoldRow(name: String, status: String, kind: RoutineFeed.Kind, timestamp: Long, open: Boolean, onToggle: () -> Unit) {
+    val red = if (MaterialTheme.hermes.isDark) com.nousresearch.hermesmobile.ui.theme.HermesTokens.Danger else com.nousresearch.hermesmobile.ui.theme.HermesTokens.DangerLight
+    val orange = com.nousresearch.hermesmobile.ui.theme.HermesTokens.Orange
+    val (border, fill) = when (kind) {
+        RoutineFeed.Kind.FAILED -> red.copy(alpha = .4f) to MaterialTheme.hermes.redTint
+        RoutineFeed.Kind.ASKS -> orange.copy(alpha = .45f) to MaterialTheme.colorScheme.surfaceContainerLowest
+        else -> MaterialTheme.hermes.line to MaterialTheme.colorScheme.surfaceContainerLowest
+    }
+    val time = BotHome.timeLabel(RoutineFeed.sec(timestamp), use24h = android.text.format.DateFormat.is24HourFormat(LocalContext.current))
+    Surface(
+        onClick = onToggle, shape = RoundedCornerShape(14.dp), color = fill, border = BorderStroke(1.dp, border),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Schedule, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                androidx.compose.ui.text.buildAnnotatedString {
+                    withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold)) { append(name) }
+                    withStyle(androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                        listOf(status, time).filter { it.isNotBlank() }.forEach { append(" · "); append(it) }
+                    }
+                },
+                Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Icon(if (open) Icons.Default.ExpandMore else Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -121,6 +122,9 @@ data class HermesUiState(
     val cronDeliveryTargets: List<CronDeliveryTarget> = listOf(CronDeliveryTarget("local", "Local")),
     val cronBlueprints: List<AutomationBlueprint> = emptyList(),
     val cronRuns: Map<String, List<CronRun>> = emptyMap(),
+    /** The Routines tab (option A): routine results of every bot on this server, as cards. */
+    val routineFeed: com.nousresearch.hermesmobile.data.RoutineFeed.Feed = com.nousresearch.hermesmobile.data.RoutineFeed.Feed(),
+    val routinesLoading: Boolean = false,
     val messaging: List<MessagingPlatform> = emptyList(),
     val pendingPairing: List<PairingUser> = emptyList(),
     val approvedPairing: List<PairingUser> = emptyList(),
@@ -184,6 +188,13 @@ data class HermesUiState(
 
 /** Display-only result of a slash command, shown in a sheet over the chat. */
 data class CommandOutput(val command: String, val output: String)
+
+/** What the bots page hands to a bot's chat once it opens: a voice note (Talk to …) or a message tapped on a Routines card. */
+internal sealed interface BotSend {
+    data class Voice(val file: java.io.File, val durationMs: Long) : BotSend
+    /** [onSent] runs once the outbox has the message (never when it was dropped). */
+    class Text(val text: String, val onSent: () -> Unit) : BotSend
+}
 
 /**
  * What [state] shows, for [com.nousresearch.hermesmobile.data.ChatChange]: page, open chat (a writable bot chat or
@@ -285,7 +296,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
     private val avatarCacheOrder = ArrayDeque<String>()
     private var avatarCacheClearedAt = 0L
     /** A voice note recorded on the bots page ("Talk to …"): sent only by the chat open it started. */
-    private val pendingTalk = com.nousresearch.hermesmobile.data.PendingTalkSlot<Pair<java.io.File, Long>, com.nousresearch.hermesmobile.data.ChatView> { it.first.delete() }
+    private val pendingTalk = com.nousresearch.hermesmobile.data.PendingTalkSlot<BotSend, com.nousresearch.hermesmobile.data.ChatView> { (it as? BotSend.Voice)?.file?.delete() }
     /** Which approvals are cards in the bot chat on screen, which wait for an opening chat, and which keep the dialog. */
     private val approvalRouter = com.nousresearch.hermesmobile.data.InlineApprovalRouter<ServerInteraction>(
         idOf = { it.requestId }, methodOf = { it.method }, sessionOf = { it.params.optString("session_id") }
@@ -2275,6 +2286,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
             RoutedBot(activeId, activeConfig.displayLabel, currentInstall, it, reachable = true, activeConnection = true, roomLinkEnabled = localLink)
         }
         uiState = uiState.copy(botRoster = immediate, botRosterLoading = true)
+        // The Routines tab and its dot read the same bots' chats (throttled; a no-op while one read is running).
+        refreshRoutines()
         val generation = connectionGeneration
         viewModelScope.launch {
             val remoteRows = coroutineScope {
@@ -3270,8 +3283,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
 
     fun openBot(profile: HermesProfile) = openBot(profile, talk = null)
 
-    private fun openBot(profile: HermesProfile, talk: Pair<java.io.File, Long>?) {
-        val repo = repository ?: run { talk?.first?.delete(); return }
+    private fun openBot(profile: HermesProfile, talk: BotSend?) {
+        val repo = repository ?: run { (talk as? BotSend.Voice)?.file?.delete(); return }
         rememberChatOrigin()
         // A navigation: a waiting note of an earlier open is dropped by the reconcile in navigate().
         val generation = navigate()
@@ -3308,7 +3321,12 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
                     }
                     // Only this very open, still current, on the same connection, sends the note it was started for.
                     pendingTalk.settle(generation, profile.name, connection, current && uiState.activeConnectionId.orEmpty() == connection)
-                        ?.let { (file, ms) -> sendChatVoiceNote(file, ms) }
+                        ?.let { send ->
+                            when (send) {
+                                is BotSend.Voice -> sendChatVoiceNote(send.file, send.durationMs)
+                                is BotSend.Text -> sendRoutineText(send)
+                            }
+                        }
                 }
                 .onFailure {
                     if (generation == navigationGeneration) { uiState = uiState.copy(loading = false, error = it.message); reconcileChatChange() }
@@ -3322,7 +3340,21 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
      * in the chat (pending bubble, transcript, audio attachment), once the chat is open. It is bound to the open
      * started here: if anything else is opened first, or that open fails, the recording is discarded, never sent later.
      */
-    fun talkToBot(profile: HermesProfile, file: java.io.File, durationMs: Long) = openBot(profile, talk = file to durationMs)
+    fun talkToBot(profile: HermesProfile, file: java.io.File, durationMs: Long) = openBot(profile, talk = BotSend.Voice(file, durationMs))
+
+    /**
+     * A message tapped on a Routines card (YNAB answers, "Ask Ezra to fix"), sent once its bot's chat is open, through
+     * the same outbox as the composer. [BotSend.Text.onSent] runs only when the outbox took it: a card marks its
+     * answers as sent only then. Never sent if the open fails or anything else is opened first (the Talk-to slot).
+     */
+    private fun sendRoutineText(send: BotSend.Text) {
+        val chat = uiState.activeChat
+        if (repository == null || chat == null || chat.readOnly) return
+        val entry = enqueueSend(chat, send.text, emptyList())
+            ?: run { uiState = uiState.copy(snackbar = string(R.string.routines_not_sent)); return }
+        send.onSent()
+        if (!startIfHead(chat, entry)) uiState = uiState.copy(snackbar = queuedNotice(entry.chatKey))
+    }
 
     fun loadOlderMessages() {
         val repo = repository ?: return
@@ -4493,6 +4525,143 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         }
     }
 
+    // ---- Routines tab (Tzvi 2026-11-18, Nova option A) -------------------------------------------------------------
+
+    private val routineStore by lazy { com.nousresearch.hermesmobile.data.RoutineStore(getApplication()) }
+    private var routineLocalCache: com.nousresearch.hermesmobile.data.RoutineFeed.Local? = null
+    /** What each bot's chat holds, by routeKey, for [routineScanRepo] only (another server starts over). */
+    private val routineScans = mutableMapOf<String, com.nousresearch.hermesmobile.data.RoutineFeed.BotScan>()
+    private var routineScanRepo: HermesRepository? = null
+    private var routineJob: Job? = null
+    private var routineRefreshedAt = 0L
+
+    private fun routineLocal(): com.nousresearch.hermesmobile.data.RoutineFeed.Local =
+        routineLocalCache ?: routineStore.load().also { routineLocalCache = it }
+
+    private fun saveRoutineLocal(next: com.nousresearch.hermesmobile.data.RoutineFeed.Local) {
+        routineLocalCache = next
+        routineStore.save(next)
+        rebuildRoutines()
+    }
+
+    /**
+     * Reads every bot's chat on this server from the newest row back to the start of yesterday (after the first read,
+     * only down to the last row read before), plus the job list, and rebuilds the feed. At most every
+     * [ROUTINE_REFRESH_MS] unless [force]; one read at a time.
+     */
+    fun refreshRoutines(force: Boolean = false) {
+        val repo = repository ?: return
+        if (routineJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (!force && now - routineRefreshedAt < ROUTINE_REFRESH_MS) { rebuildRoutines(); return }
+        val bots = uiState.botRoster.filter { it.activeConnection && it.profile.isBot }
+        // The roster isn't in yet: no read, and no stamp (the next roster refresh reads).
+        if (bots.isEmpty()) return
+        routineRefreshedAt = now
+        if (routineScanRepo !== repo) { routineScans.clear(); routineScanRepo = repo }
+        val start = com.nousresearch.hermesmobile.data.RoutineFeed.window(now).yesterdaySec
+        routineJob = viewModelScope.launch {
+            uiState = uiState.copy(routinesLoading = true)
+            runCatching { repo.rest.cronJobs("all") }.onSuccess { if (repository === repo) uiState = uiState.copy(cronJobs = it) }
+            val gate = kotlinx.coroutines.sync.Semaphore(3)
+            coroutineScope {
+                bots.map { bot ->
+                    async {
+                        val sid = bot.profile.canonicalResolvedSession ?: bot.profile.canonicalSession ?: return@async
+                        gate.acquire()
+                        try {
+                            runCatching { scanRoutineChat(repo, bot, sid, start) }
+                                .onFailure { android.util.Log.w("HermesRoutines", "reading ${bot.profile.name} failed: ${it.message}") }
+                        } finally { gate.release() }
+                    }
+                }.awaitAll()
+            }
+            if (repository === repo) uiState = uiState.copy(routinesLoading = false)
+            rebuildRoutines()
+        }
+    }
+
+    private suspend fun scanRoutineChat(repo: HermesRepository, bot: RoutedBot, sessionId: String, startSec: Long) {
+        val old = routineScans[bot.routeKey]
+        val fetched = mutableListOf<ChatMessage>()
+        var offset = 0
+        for (page in 0 until ROUTINE_MAX_PAGES) {
+            val got = repo.rest.sessionMessagesPage(sessionId, bot.profile.name, limit = ROUTINE_PAGE, offset = offset, order = "latest")
+            fetched += got.messages
+            if (got.returned < ROUTINE_PAGE ||
+                com.nousresearch.hermesmobile.data.RoutineFeed.pageReachedKnown(got.messages, old, sessionId, startSec)) break
+            offset += got.returned
+        }
+        if (repository !== repo) return
+        routineScans[bot.routeKey] = com.nousresearch.hermesmobile.data.RoutineFeed.merge(old, sessionId, fetched, startSec)
+    }
+
+    private fun rebuildRoutines() {
+        val bots = uiState.botRoster.filter { it.activeConnection }
+        val scans = bots.mapNotNull { b -> routineScans[b.routeKey]?.let { b.routeKey to (b.profile.name to it) } }.toMap()
+        val jobs = uiState.cronJobs.map {
+            com.nousresearch.hermesmobile.data.RoutineFeed.JobInfo(
+                it.profile, it.name, it.lastStatus, (it.lastRunAt ?: 0L) / 1000L,
+                it.deliveryTargets.any { t -> t.startsWith(com.nousresearch.hermesmobile.data.RoutineFeed.PHONE_TARGET) }
+            )
+        }
+        uiState = uiState.copy(routineFeed = com.nousresearch.hermesmobile.data.RoutineFeed.build(scans, jobs, routineLocal(), System.currentTimeMillis()))
+    }
+
+    /** The Routines tab is on screen with these cards needing attention: their dot goes. */
+    fun markRoutinesSeen(keys: Collection<String>) {
+        val local = routineLocal()
+        if (keys.isEmpty() || local.seen.containsAll(keys)) return
+        saveRoutineLocal(local.copy(seen = local.seen + keys))
+    }
+
+    /** "Got it" on a card that fixed itself. */
+    fun dismissRoutine(card: com.nousresearch.hermesmobile.data.RoutineFeed.Card) {
+        val local = routineLocal()
+        saveRoutineLocal(local.copy(dismissed = local.dismissed + card.key))
+    }
+
+    private fun routineBot(card: com.nousresearch.hermesmobile.data.RoutineFeed.Card): RoutedBot? =
+        uiState.botRoster.firstOrNull { it.routeKey == card.routeKey && it.activeConnection }
+
+    /** "Reply to …" / "Open in chat": that bot's chat, nothing sent. */
+    fun openRoutineBot(card: com.nousresearch.hermesmobile.data.RoutineFeed.Card) {
+        routineBot(card)?.let { openBot(it.profile) }
+    }
+
+    /**
+     * "Send N answers" on a budget card: one normal message to that bot's chat ("1 Groceries, 2 Clothing"), only the
+     * rows tapped. They are marked answered on this card once the outbox has the message; the rest stay open.
+     */
+    fun answerRoutine(tapped: com.nousresearch.hermesmobile.data.RoutineFeed.Card, picks: Map<Int, String>) {
+        // The card as it is now: a newer list that came in while the sheet was open makes this one unanswerable.
+        val card = uiState.routineFeed.all.firstOrNull { it.key == tapped.key } ?: return
+        val asked = card.unanswered.map { it.n }.toSet()
+        val chosen = picks.filter { (n, v) -> n in asked && v.isNotBlank() }
+        val text = com.nousresearch.hermesmobile.data.RoutineFeed.answerText(chosen)
+        if (!card.answerable || text.isBlank()) return
+        val bot = routineBot(card) ?: return
+        openBot(bot.profile, talk = BotSend.Text(text) {
+            val local = routineLocal()
+            saveRoutineLocal(local.copy(
+                answered = local.answered + (card.key to (local.answered[card.key].orEmpty() + chosen)),
+                sent = (local.sent + text)
+            ))
+        })
+    }
+
+    /** "Ask Ezra to fix": a plain message to the chief's chat naming the routine, its bot, the time and the error line. */
+    fun askToFixRoutine(card: com.nousresearch.hermesmobile.data.RoutineFeed.Card) {
+        val chief = com.nousresearch.hermesmobile.data.BotHome.chief(uiState.botRoster.filter { it.profile.isBot }) ?: return
+        val botLabel = routineBot(card)?.label ?: card.profile
+        val time = com.nousresearch.hermesmobile.data.BotHome.timeLabel(card.atSec, use24h = android.text.format.DateFormat.is24HourFormat(getApplication()))
+        val text = com.nousresearch.hermesmobile.data.RoutineFeed.fixRequest(card, botLabel, time)
+        openBot(chief.profile, talk = BotSend.Text(text) {
+            val local = routineLocal()
+            saveRoutineLocal(local.copy(sent = local.sent + text))
+        })
+    }
+
     private suspend fun refreshCronSupport(profile: String) {
         val repo = repository ?: return
         coroutineScope {
@@ -5342,6 +5511,11 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         val START_SECTION = MainSection.BOTS
         /** Avatars are re-fetched on entering the bots page at most this often. */
         private const val AVATAR_FENCE_MS = 5 * 60_000L
+        /** Routines tab: a background read at most this often (the tab's refresh button forces one). */
+        private const val ROUTINE_REFRESH_MS = 3 * 60_000L
+        private const val ROUTINE_PAGE = 200
+        /** First read of a busy chat (Ezra: ~1,500 rows a day and a half) stops after this many pages. */
+        private const val ROUTINE_MAX_PAGES = 12
         private const val NAV_SECTION = "nav.section"
         private const val NAV_SESSION = "nav.session"
         private const val NAV_PROFILE = "nav.profile"

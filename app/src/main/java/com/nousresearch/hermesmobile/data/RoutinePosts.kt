@@ -16,7 +16,7 @@ object RoutinePosts {
     private fun tail(id: String) = "[End of automated routine result id=$id]"
 
     /** A stretch of one message: routine output when [routine] is non-null (the routine's name, possibly blank). */
-    data class Part(val routine: String?, val text: String)
+    data class Part(val routine: String?, val text: String, val id: String = "")
 
     fun hasRoutine(content: String): Boolean = content.contains(MARK)
 
@@ -35,9 +35,9 @@ object RoutinePosts {
         val lines = content.split("\n")
         val out = mutableListOf<Part>()
         val plain = mutableListOf<String>()
-        fun add(routine: String?, body: List<String>) {
+        fun add(routine: String?, body: List<String>, id: String = "") {
             val text = body.joinToString("\n").trim('\n')
-            if (text.isNotBlank()) out += Part(routine, text)
+            if (text.isNotBlank()) out += Part(routine, text, id)
         }
         var i = 0
         while (i < lines.size) {
@@ -47,7 +47,7 @@ object RoutinePosts {
             }
             if (head == null || end < 0) { plain += lines[i]; i++; continue }
             add(null, plain); plain.clear()
-            add(head.groupValues[2], lines.subList(i + 1, end).map(::unquote))
+            add(head.groupValues[2], lines.subList(i + 1, end).map(::unquote), head.groupValues[1])
             i = end + 1
         }
         add(null, plain)

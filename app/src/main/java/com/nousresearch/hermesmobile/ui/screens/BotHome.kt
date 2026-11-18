@@ -81,7 +81,10 @@ internal fun BotHomeContent(
     roomPreviews: Map<String, RoomPreview>,
     loading: Boolean,
     actions: BotHomeActions,
-    sectionOf: (RoutedBot) -> String
+    sectionOf: (RoutedBot) -> String,
+    routinesDot: com.nousresearch.hermesmobile.data.RoutineFeed.Dot = com.nousresearch.hermesmobile.data.RoutineFeed.Dot.NONE,
+    /** Opens the Routines tab; null = no tab (the title stays "Bots"). */
+    onRoutines: (() -> Unit)? = null
 ) {
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -122,7 +125,8 @@ internal fun BotHomeContent(
             item(key = "header") {
                 Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.botapp_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                        if (onRoutines != null) HomeTabs(HomeTab.BOTS, routinesDot, Modifier.weight(1f)) { if (it == HomeTab.ROUTINES) onRoutines() }
+                        else Text(stringResource(R.string.botapp_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                         ViewToggle(view, setView)
                         IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
                             Icon(if (searching) Icons.Default.Close else Icons.Default.Search, stringResource(R.string.botapp_search))

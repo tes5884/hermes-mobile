@@ -1,0 +1,73 @@
+<resources>
+    <!-- Routines tab (Tzvi 2026-11-18, Nova's option A) -->
+    <string name="routines_tab">Routines</string>
+    <string name="routines_not_sent">Not sent: the message could not be saved</string>
+    <string name="routines_today">Today</string>
+    <plurals name="routines_summary_failed">
+        <item quantity="one">%d failed</item>
+        <item quantity="other">%d failed</item>
+    </plurals>
+    <plurals name="routines_summary_ran">
+        <item quantity="one">%d ran</item>
+        <item quantity="other">%d ran</item>
+    </plurals>
+    <string name="routines_filter_all">All</string>
+    <string name="routines_filter_needs">Needs you</string>
+    <string name="routines_filter_failed">Failed</string>
+    <string name="routines_section_attention">Needs attention</string>
+    <string name="routines_section_today">Earlier today</string>
+    <string name="routines_section_overnight">Overnight</string>
+    <string name="routines_section_yesterday">Yesterday</string>
+    <string name="routines_section_quiet">Quiet · nothing new</string>
+    <string name="routines_quiet_title">Ran quietly · nothing new</string>
+    <plurals name="routines_quiet_count">
+        <item quantity="one">%d routine</item>
+        <item quantity="other">%d routines</item>
+    </plurals>
+    <plurals name="routines_quiet_runs">
+        <item quantity="one">%d run, nothing new</item>
+        <item quantity="other">%d runs, nothing new</item>
+    </plurals>
+    <string name="routines_quiet_ran">ran %s, sent nothing</string>
+    <string name="routines_state_needs">Needs you</string>
+    <string name="routines_state_failed">Failed</string>
+    <string name="routines_state_failed_n">Failed %d×</string>
+    <string name="routines_back_since">Back to normal since %s</string>
+    <string name="routines_ran_fine">Ran fine at %s</string>
+    <string name="routines_ask_fix">Ask %s to fix</string>
+    <string name="routines_see_details">See details</string>
+    <string name="routines_got_it">Got it</string>
+    <string name="routines_show_all">Show all</string>
+    <string name="routines_reply_to">Reply to %s</string>
+    <plurals name="routines_pick">
+        <item quantity="one">Pick a category (%d)</item>
+        <item quantity="other">Pick categories (%d)</item>
+    </plurals>
+    <string name="routines_open_chat">Open in chat</string>
+    <plurals name="routines_send">
+        <item quantity="one">Send %d answer</item>
+        <item quantity="other">Send %d answers</item>
+    </plurals>
+    <string name="routines_send_hint">Sends to %s as one reply. Unanswered ones stay here.</string>
+    <string name="routines_skip">Skip</string>
+    <string name="routines_other">Other…</string>
+    <string name="routines_other_hint">Category</string>
+    <string name="routines_change">Change</string>
+    <string name="routines_sent">sent</string>
+    <string name="routines_older_list">A newer list came in. Answer that one.</string>
+    <string name="routines_empty">Nothing from the routines since yesterday.</string>
+    <string name="routines_refresh">Refresh</string>
+    <string name="routines_fold_failed">failed</string>
+    <string name="routines_fold_needs">needs you</string>
+    <plurals name="routines_fold_questions">
+        <item quantity="one">%d needs you</item>
+        <item quantity="other">%d need you</item>
+    </plurals>
+    <string name="routines_wake">handed to %s to review</string>
+    <string name="routines_close">Close</string>
+    <plurals name="routines_need_category">
+        <item quantity="one">%d transaction needs a category.</item>
+        <item quantity="other">%d transactions need a category.</item>
+    </plurals>
+    <string name="routines_more">+%d more</string>
+</resources>

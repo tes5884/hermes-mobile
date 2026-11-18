@@ -67,9 +67,12 @@ fun BotsScreen(
     onDisbandGroup: () -> Unit,
     groupUnread: Map<String, Int> = emptyMap(),
     botUnread: Set<String> = emptySet(),
-    groupPreviews: Map<String, RoomPreview> = emptyMap()
+    groupPreviews: Map<String, RoomPreview> = emptyMap(),
+    routines: RoutinesHome? = null
 ) {
     var create by remember { mutableStateOf(false) }
+    // Bots | Routines at the top of the page (Tzvi 2026-11-18, option A).
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(HomeTab.BOTS) }
     var deleteCandidate by remember { mutableStateOf<HermesProfile?>(null) }
     // "All channels" / "New channel" from home: the rooms list with its create button, until back. Held by the view
     // model, so opening it is a navigation like any other (a waiting "Talk to …" note is dropped, an open in flight superseded).
@@ -106,6 +109,24 @@ fun BotsScreen(
                 Button(onClick = { create = true }) { Text(stringResource(R.string.ui_b23572a604)) }
             }
         }
+    } else if (tab == HomeTab.ROUTINES && routines != null) {
+        RoutinesContent(
+            feed = routines.feed,
+            bots = allBots,
+            avatarAssets = avatarAssets,
+            loading = routines.loading,
+            actions = RoutineUiActions(
+                onBots = { tab = HomeTab.BOTS },
+                onMenu = onMenu,
+                onRefresh = { routines.onRefresh(true) },
+                onSeen = routines.onSeen,
+                onDismiss = routines.onDismiss,
+                onAnswer = routines.onAnswer,
+                onAskFix = routines.onAskFix,
+                onOpenBot = routines.onOpenBot,
+                onEnsureAvatar = onEnsureAvatar
+            )
+        )
     } else {
         BotHomeContent(
             bots = allBots,
@@ -116,6 +137,8 @@ fun BotsScreen(
             roomUnread = groupUnread,
             roomPreviews = groupPreviews,
             loading = botRosterLoading,
+            routinesDot = routines?.feed?.dot ?: RoutineFeed.Dot.NONE,
+            onRoutines = if (routines == null) null else ({ tab = HomeTab.ROUTINES; routines.onRefresh(false) }),
             actions = BotHomeActions(
                 onMenu = onMenu,
                 onOpen = onOpen,
