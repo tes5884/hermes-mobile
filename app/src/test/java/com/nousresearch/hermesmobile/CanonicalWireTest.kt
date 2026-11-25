@@ -1,0 +1,304 @@
+package com.nousresearch.hermesmobile
+
+import com.nousresearch.hermesmobile.data.CanonicalWire
+import com.nousresearch.hermesmobile.data.GatewayRpcException
+import com.nousresearch.hermesmobile.data.ServerInteraction
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.File
+
+/**
+ * The gateway-served backend's session wire (Webapp on `hermes gateway run`, v0.23.4). Shapes below are the ones the
+ * throwaway v0.23.4 gateway answered on 2026-11-24 (t_99aca034): a resume with `close_on_disconnect`/`inline_images`
+ * was refused `4001 invalid_params fields=[close_on_disconnect, inline_images]`, a create with `source: mobile`
+ * `fields=[source, close_on_disconnect]`, a submit with `surface: mobile` a bare `invalid_params`.
+ */
+class CanonicalWireTest {
+    private val sid = "local-82ddb04094e0ae5be57f15c716cadf020dd3668b09a5994d416ad4fbcc0d40ca"
+
+    private class Gateway {
+        val calls = mutableListOf<Pair<String, JSONObject>>()
+        val replies = ArrayDeque<(String, JSONObject) -> Any?>()
+        suspend fun send(method: String, params: JSONObject): Any? {
+            calls += method to JSONObject(params.toString())
+            val reply = replies.removeFirstOrNull() ?: return JSONObject()
+            return reply(method, params)
+        }
+        fun methods() = calls.map { it.first }
+    }
+
+    private fun snapshot(sid: String, revision: Long, generation: Long, running: Boolean = false, prompts: JSONArray = JSONArray()) =
+        JSONObject().put("session_id", sid).put("stored_session_id", sid).put("messages", JSONArray()).put("messages_omitted", true)
+            .put("running", running).put("revision", revision).put("execution_generation", generation).put("prompts", prompts)
+            .put("info", JSONObject().put("title", "Bot Chat"))
+
+    private fun refusal(reason: String, data: JSONObject = JSONObject()) =
+        GatewayRpcException(reason, code = 4001, data = data.put("reason", reason))
+
+    private var n = 0
+    private fun wire(delivered: MutableList<ServerInteraction> = mutableListOf()) = CanonicalWire(newId = { "id-${++n}" }, deliver = { delivered += it })
+
+    private suspend fun opened(w: CanonicalWire, g: Gateway, revision: Long = 2, generation: Long = 2) {
+        g.replies += { _, _ -> snapshot(sid, revision, generation) }
+        w.execute("session.resume", JSONObject().put("session_id", sid).put("profile", "ezra").put("source", "mobile")
+            .put("close_on_disconnect", false).put("defer_history", true).put("omit_messages", true).put("inline_images", false)) { m, p -> g.send(m, p) }
+    }
+
+    @Test fun openingAChatDropsTheKeysTheGatewayRefused() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g)
+        val (method, params) = g.calls.single()
+        assertEquals("session.resume", method)
+        assertFalse(params.has("close_on_disconnect"))
+        assertFalse(params.has("inline_images"))
+        assertEquals(setOf("session_id", "profile", "source", "defer_history", "omit_messages"), params.keys().asSequence().toSet())
+        assertEquals(2L, w.knownRevision(sid)); assertEquals(2L, w.knownGeneration(sid))
+    }
+
+    @Test fun newChatIsAGuiCreateWithARequestIdAndNoCloseOnDisconnect() = runBlocking {
+        val g = Gateway(); val w = wire()
+        g.replies += { _, _ -> snapshot(sid, 0, 0) }
+        w.execute("session.create", JSONObject().put("profile", "ezra").put("source", "mobile").put("close_on_disconnect", false)
+            .put("follow_profile_config", true).put("hidden", true).put("title", "Bot Chat")) { m, p -> g.send(m, p) }
+        val params = g.calls.single().second
+        assertEquals("gui", params.getString("source"))
+        assertFalse(params.has("close_on_disconnect"))
+        assertTrue(params.getString("request_id").isNotBlank())
+        assertEquals("Bot Chat", params.getString("title"))
+        assertEquals(0L, w.knownRevision(sid))
+    }
+
+    @Test fun titleAfterCreateIsARevisionFencedRename() = runBlocking {
+        val g = Gateway(); val w = wire()
+        g.replies += { _, _ -> snapshot(sid, 0, 0) }
+        w.execute("session.create", JSONObject().put("profile", "ezra").put("title", "Bot Chat")) { m, p -> g.send(m, p) }
+        g.replies += { _, _ -> JSONObject().put("session_id", sid).put("operation", "rename").put("revision", 1).put("title", "Bot Chat") }
+        w.execute("session.title", JSONObject().put("session_id", sid).put("profile", "ezra").put("title", "Bot Chat")) { m, p -> g.send(m, p) }
+        val (method, params) = g.calls.last()
+        assertEquals("session.mutate", method)
+        assertEquals("rename", params.getString("operation"))
+        assertEquals(0L, params.getLong("expected_revision"))
+        assertEquals("Bot Chat", params.getJSONObject("payload").getString("title"))
+        assertFalse(params.has("expected_generation"))
+        assertEquals(1L, w.knownRevision(sid))
+    }
+
+    @Test fun sendDropsTheMobileSurfaceAndIdentifiesTheInput() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g)
+        g.replies += { _, p -> JSONObject().put("admission_id", "a1").put("status", "queued").put("ref", JSONObject().put("session_id", p.getString("session_id"))) }
+        val result = w.execute("prompt.submit", JSONObject().put("session_id", sid).put("profile", "ezra").put("text", "hi").put("surface", "mobile")) { m, p -> g.send(m, p) } as JSONObject
+        val params = g.calls.last().second
+        assertFalse(params.has("surface"))
+        assertTrue(params.getString("submission_id").isNotBlank())
+        // Idle chat: the admission runs now; "queued" would make the app say "Message queued by Hermes".
+        assertEquals("accepted", result.getString("status"))
+        assertEquals("a1", result.getString("admission_id"))
+    }
+
+    @Test fun aSendDuringATurnStaysQueuedAndVoiceSurfacesSurvive() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g)
+        w.observeEvent("message.start", sid, JSONObject(), 3, replayed = false)
+        g.replies += { _, _ -> JSONObject().put("admission_id", "a2").put("status", "queued") }
+        val result = w.execute("prompt.submit", JSONObject().put("session_id", sid).put("text", "more").put("surface", "voice-live")) { m, p -> g.send(m, p) } as JSONObject
+        assertEquals("queued", result.getString("status"))
+        assertEquals("voice-live", g.calls.last().second.getString("surface"))
+    }
+
+    @Test fun anEditIsARewindToTheRowThenAPlainSubmit() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g, revision = 4, generation = 6)
+        g.replies += { _, _ -> JSONObject().put("session_id", sid).put("operation", "rewind").put("revision", 5) }
+        g.replies += { _, _ -> JSONObject().put("admission_id", "a3").put("status", "queued") }
+        w.execute("prompt.submit", JSONObject().put("session_id", sid).put("profile", "ezra").put("text", "edited")
+            .put("confirm_truncate", true).put("truncate_before_user_ordinal", 2).put("truncate_before_row_id", 41L)) { m, p -> g.send(m, p) }
+        assertEquals(listOf("session.resume", "session.mutate", "prompt.submit"), g.methods())
+        val rewind = g.calls[1].second
+        assertEquals("rewind", rewind.getString("operation"))
+        assertEquals(41L, rewind.getJSONObject("payload").getLong("target_message_id"))
+        assertEquals(4L, rewind.getLong("expected_revision")); assertEquals(6L, rewind.getLong("expected_generation"))
+        val submit = g.calls[2].second
+        CanonicalWire.TRUNCATE_KEYS.forEach { assertFalse(it, submit.has(it)) }
+    }
+
+    @Test fun anEditOfAnUnsavedRowSendsNothing() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g)
+        try {
+            w.execute("prompt.submit", JSONObject().put("session_id", sid).put("text", "x").put("confirm_truncate", true)
+                .put("truncate_before_user_ordinal", 1)) { m, p -> g.send(m, p) }
+            fail("expected a refusal")
+        } catch (_: GatewayRpcException) {}
+        assertEquals(listOf("session.resume"), g.methods())
+    }
+
+    @Test fun stopNamesTheRunningTurnAndRetriesOnceAtTheOwnersTurn() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g, generation = 2)
+        w.observeEvent("message.start", sid, JSONObject(), 3, replayed = false)
+        g.replies += { _, _ -> throw refusal("stale_generation", JSONObject().put("execution_generation", 4)) }
+        g.replies += { _, _ -> JSONObject().put("execution_state", "idle") }
+        w.execute("session.interrupt", JSONObject().put("session_id", sid).put("profile", "ezra")) { m, p -> g.send(m, p) }
+        assertEquals(listOf("session.resume", "session.interrupt", "session.interrupt"), g.methods())
+        assertEquals(3L, g.calls[1].second.getLong("execution_generation"))
+        assertEquals(4L, g.calls[2].second.getLong("execution_generation"))
+    }
+
+    @Test fun aRequestOnAChatNotOpenOnThisSocketOpensItFirst() = runBlocking {
+        val g = Gateway(); val w = wire()
+        g.replies += { _, _ -> snapshot(sid, 1, 1) }
+        g.replies += { _, _ -> JSONObject().put("status", "queued") }
+        w.execute("session.steer", JSONObject().put("session_id", sid).put("profile", "ezra").put("text", "faster")) { m, p -> g.send(m, p) }
+        assertEquals(listOf("session.resume", "session.steer"), g.methods())
+        assertEquals("ezra", g.calls[0].second.getString("profile"))
+        assertEquals(1L, g.calls[1].second.getLong("execution_generation"))
+    }
+
+    @Test fun reconnectDetachesSoTheNextControlReopensTheChat() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g)
+        w.reset()
+        g.replies += { _, _ -> snapshot(sid, 2, 5) }
+        w.execute("session.interrupt", JSONObject().put("session_id", sid)) { m, p -> g.send(m, p) }
+        assertEquals(listOf("session.resume", "session.resume", "session.interrupt"), g.methods())
+        assertEquals("ezra", g.calls[1].second.getString("profile"))
+        assertEquals(5L, g.calls[2].second.getLong("execution_generation"))
+    }
+
+    @Test fun approvalEventBecomesTheAppsApprovalRequestAndItsAnswerTheOwnersRespond() = runBlocking {
+        val g = Gateway(); val delivered = mutableListOf<ServerInteraction>(); val w = wire(delivered)
+        opened(w, g)
+        val payload = JSONObject("""{"kind":"approval","prompt_id":"710758a9","execution_generation":4,"command":"rm -rf /tmp/x",
+            "description":"delete in root path","choices":["once","deny","session","always"],"session_id":"$sid"}""")
+        w.observeEvent("approval.request", sid, payload, 4, replayed = false)
+        w.observeEvent("approval.request", sid, payload, 4, replayed = true) // a replay of the same card
+        val card = delivered.single()
+        assertEquals("approval", card.method); assertEquals("710758a9", card.requestId)
+        assertEquals("rm -rf /tmp/x", card.params.getString("command"))
+        assertTrue(card.params.getBoolean("allow_permanent"))
+        assertTrue(w.isPrompt("710758a9"))
+        assertTrue(w.answer("710758a9", JSONObject().put("choice", "once")) { m, p -> g.send(m, p) })
+        val (method, params) = g.calls.last()
+        assertEquals("approval.respond", method)
+        assertEquals(setOf("session_id", "execution_generation", "prompt_id", "choice", "profile"), params.keys().asSequence().toSet())
+        assertEquals(4L, params.getLong("execution_generation")); assertEquals("once", params.getString("choice")); assertEquals("ezra", params.getString("profile"))
+        assertFalse(w.isPrompt("710758a9"))
+    }
+
+    @Test fun aCardAnsweredElsewhereSendsNothingWhenTappedLate() = runBlocking {
+        val g = Gateway(); val delivered = mutableListOf<ServerInteraction>(); val w = wire(delivered)
+        opened(w, g)
+        w.observeEvent("approval.request", sid, JSONObject().put("prompt_id", "p9").put("execution_generation", 3).put("choices", JSONArray(listOf("once", "deny"))), 3, false)
+        w.observeEvent("approval.settled", sid, JSONObject().put("prompt_id", "p9").put("execution_generation", 3), 3, false)
+        assertTrue(w.answer("p9", JSONObject().put("choice", "once")) { m, p -> g.send(m, p) })
+        assertEquals(listOf("session.resume"), g.methods())
+        assertFalse(w.answer("not-a-prompt", JSONObject()) { m, p -> g.send(m, p) })
+    }
+
+    @Test fun clarifyAnswersAndASkipIsTheEmptyAnswer() = runBlocking {
+        val g = Gateway(); val delivered = mutableListOf<ServerInteraction>(); val w = wire(delivered)
+        opened(w, g)
+        w.observeEvent("clarify.request", sid, JSONObject().put("prompt_id", "q1").put("execution_generation", 7).put("question", "Which?")
+            .put("choices", JSONArray(listOf("a", "b"))).put("multi_select", false), 7, false)
+        w.observeEvent("clarify.request", sid, JSONObject().put("prompt_id", "q2").put("execution_generation", 7).put("question", "Why?"), 7, false)
+        assertEquals(listOf("clarify", "clarify"), delivered.map { it.method })
+        assertEquals("Which?", delivered[0].params.getString("question"))
+        w.answer("q1", JSONObject().put("answer", "b")) { m, p -> g.send(m, p) }
+        w.answer("q2", null) { m, p -> g.send(m, p) }
+        assertEquals("clarify.respond", g.calls[1].first)
+        assertEquals("b", g.calls[1].second.getString("answer")); assertEquals(7L, g.calls[1].second.getLong("execution_generation"))
+        assertEquals("", g.calls[2].second.getString("answer"))
+    }
+
+    @Test fun aDeclinedApprovalIsADeny() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g)
+        w.observeEvent("approval.request", sid, JSONObject().put("prompt_id", "p1").put("execution_generation", 2).put("choices", JSONArray(listOf("once", "deny"))), 2, false)
+        w.answer("p1", null) { m, p -> g.send(m, p) }
+        assertEquals("deny", g.calls.last().second.getString("choice"))
+    }
+
+    @Test fun promptsStillWaitingInTheSnapshotAreShownOnOpen() = runBlocking {
+        val g = Gateway(); val delivered = mutableListOf<ServerInteraction>(); val w = wire(delivered)
+        val waiting = JSONArray().put(JSONObject().put("kind", "approval").put("prompt_id", "p5").put("execution_generation", 2)
+            .put("command", "sudo reboot").put("description", "reboot").put("choices", JSONArray(listOf("once", "deny"))))
+        g.replies += { _, _ -> snapshot(sid, 2, 2, running = true, prompts = waiting) }
+        w.execute("session.resume", JSONObject().put("session_id", sid)) { m, p -> g.send(m, p) }
+        assertEquals("p5", delivered.single().requestId); assertTrue(delivered.single().replayed)
+        assertFalse(delivered.single().params.getBoolean("allow_permanent"))
+    }
+
+    @Test fun eventsKeepTheFencesCurrent() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g, revision = 2, generation = 2)
+        w.observeEvent("session.updated", sid, JSONObject().put("revision", 3).put("execution_generation", 3), null, false)
+        assertEquals(3L, w.knownRevision(sid)); assertEquals(3L, w.knownGeneration(sid))
+        w.observeEvent("message.delta", sid, JSONObject().put("text", "x"), 2, true) // an older replayed frame never rewinds
+        assertEquals(3L, w.knownGeneration(sid))
+    }
+
+    @Test fun modelPickIsTheOwnersModelMutationWithTheConfirmHandshake() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g, revision = 2, generation = 3)
+        g.replies += { _, _ -> JSONObject().put("session_id", sid).put("operation", "model").put("status", "confirmation_required").put("confirm", "tok").put("confirm_message", "Pricey") }
+        val first = w.execute("config.set", JSONObject().put("session_id", sid).put("profile", "ezra").put("key", "model")
+            .put("value", "claude-opus-5-5 --provider anthropic --session")) { m, p -> g.send(m, p) } as JSONObject
+        assertTrue(first.getBoolean("confirm_required")); assertEquals("Pricey", first.getString("confirm_message"))
+        val mutation = g.calls.last().second
+        assertEquals("model", mutation.getString("operation"))
+        assertEquals("claude-opus-5-5", mutation.getJSONObject("payload").getString("model"))
+        assertEquals("anthropic", mutation.getJSONObject("payload").getString("provider"))
+        assertEquals(3L, mutation.getLong("expected_generation"))
+        g.replies += { _, _ -> JSONObject().put("session_id", sid).put("operation", "model").put("revision", 3).put("model", "claude-opus-5-5") }
+        w.execute("config.set", JSONObject().put("session_id", sid).put("key", "model").put("value", "claude-opus-5-5 --provider anthropic --session")
+            .put("confirm_expensive_model", true)) { m, p -> g.send(m, p) }
+        assertEquals("tok", g.calls.last().second.getJSONObject("payload").getString("confirm"))
+    }
+
+    @Test fun reasoningStaysAConfigSetTheOwnerServes() = runBlocking {
+        val g = Gateway(); val w = wire()
+        w.execute("config.set", JSONObject().put("session_id", sid).put("key", "reasoning").put("value", "low")) { m, p -> g.send(m, p) }
+        assertEquals("config.set", g.calls.single().first)
+    }
+
+    @Test fun branchIsTheParentsBranchMutationThenTheChildOpens() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g, revision = 2, generation = 2)
+        g.replies += { _, _ -> JSONObject().put("session_id", sid).put("operation", "branch").put("revision", 3).put("branched_session_id", "local-child") }
+        g.replies += { _, _ -> snapshot("local-child", 0, 0) }
+        val result = w.execute("session.branch_stored", JSONObject().put("parent_session_id", sid).put("profile", "ezra").put("source", "mobile")) { m, p -> g.send(m, p) } as JSONObject
+        assertEquals(listOf("session.resume", "session.mutate", "session.resume"), g.methods())
+        assertEquals("branch", g.calls[1].second.getString("operation"))
+        assertEquals("local-child", result.getString("session_id"))
+        assertEquals(sid, result.getString("parent_session_id"))
+    }
+
+    @Test fun replayCatchUpNamesTheSessionsProfile() = runBlocking {
+        val g = Gateway(); val w = wire()
+        opened(w, g)
+        w.execute("session.events.since", JSONObject().put("session_id", sid).put("last_seen", 9)) { m, p -> g.send(m, p) }
+        assertEquals("ezra", g.calls.last().second.getString("profile"))
+    }
+
+    @Test fun pickerModelParsesOnlyThePickersShape() {
+        assertEquals("m", CanonicalWire.pickerModel("m --provider p --session")!!.getString("model"))
+        assertEquals("p", CanonicalWire.pickerModel("m --provider p")!!.getString("provider"))
+        assertNull(CanonicalWire.pickerModel("m --global"))
+        assertNull(CanonicalWire.pickerModel("m"))
+    }
+
+    @Test fun theClientSpeaksThisWireOnlyWhenTheBackendAdvertisesIt() {
+        val client = File("src/main/java/com/nousresearch/hermesmobile/data/HermesGatewayClient.kt").readText()
+        assertTrue(client.contains("canonical = payload.optBoolean(\"session_authority\", false)"))
+        assertTrue(client.contains("if (canonical) wire.execute(method, params)"))
+        assertTrue(client.contains("if (canonical) wire.observeEvent("))
+    }
+}

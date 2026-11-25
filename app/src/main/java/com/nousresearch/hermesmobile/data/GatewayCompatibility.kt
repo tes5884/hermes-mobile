@@ -45,10 +45,11 @@ class GatewayCompatibility(private val gateway: HermesGatewayClient) {
                     throw error
                 }
 
-                val rejected = if (error.code == 4000 || error.code == -32602) {
-                    rejectedOptionalField(error, remaining)
-                } else {
-                    null
+                val rejected = when (error.code) {
+                    4000, -32602 -> rejectedOptionalField(error, remaining)
+                    // The gateway-served wire's closed-key refusal names the keys it refused in `data.fields`.
+                    4001 -> refusedOptionalField(error, remaining)
+                    else -> null
                 }
 
                 if (rejected == null) throw error
@@ -71,6 +72,15 @@ class GatewayCompatibility(private val gateway: HermesGatewayClient) {
         } catch (error: GatewayRpcException) {
             if (error.code == -32601) null else throw error
         }
+    }
+
+    /** `4001 invalid_params` with `data.fields` (the gateway's unknown/missing key paths): the first optional one named. */
+    private fun refusedOptionalField(error: GatewayRpcException, candidates: Set<String>): String? {
+        val data = error.data as? JSONObject ?: return null
+        if (data.optString("reason") != "invalid_params") return null
+        val fields = data.optJSONArray("fields") ?: return null
+        val named = (0 until fields.length()).map { fields.optString(it).substringBefore('.') }.toSet()
+        return candidates.firstOrNull { it in named }
     }
 
     private fun rejectedOptionalField(error: GatewayRpcException, candidates: Set<String>): String? {

@@ -31,6 +31,7 @@ private const val DEFAULT_REQUEST_TIMEOUT_MS = 120_000L
 private const val HEARTBEAT_INTERVAL_MS = 15_000L
 private const val HEARTBEAT_DEADLINE_MS = 45_000L
 private const val REPLAY_REQUEST_TIMEOUT_MS = 10_000L
+private const val PROMPT_ANSWER_TIMEOUT_MS = 30_000L
 
 enum class GatewayConnectionState { DISCONNECTED, CONNECTING, CONNECTED, FAILED }
 
@@ -89,7 +90,9 @@ class HermesGatewayClient(
         val payload: JSONObject,
         val sessionId: String?,
         val seq: Long?,
-        val replayed: Boolean = false
+        val replayed: Boolean = false,
+        /** The envelope's `execution_generation` (gateway-served backends stamp the turn on every turn event). */
+        val generation: Long? = null
     )
 
     private data class ReplayBucket(
@@ -114,6 +117,15 @@ class HermesGatewayClient(
     @Volatile private var lastInboundAt = 0L
     @Volatile private var replayEpoch: String? = null
     @Volatile private var backendCountsDeclines = false
+    /**
+     * This socket's backend serves Hermes' session authority (`gateway.ready.session_authority`: the Webapp on
+     * `hermes gateway run`). Requests then go through [wire]; a standalone dashboard keeps the legacy wire.
+     */
+    @Volatile private var canonical = false
+    private val wire = CanonicalWire(deliver = { listener.onServerRequest(it) })
+
+    /** True once the connected backend advertised the gateway-served session wire. */
+    val canonicalWire: Boolean get() = canonical
 
     @Volatile private var foreground = true
     @Volatile private var networkAvailable = true
@@ -246,6 +258,14 @@ class HermesGatewayClient(
         method: String,
         params: JSONObject = JSONObject(),
         timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS
+    ): Any? =
+        if (canonical) wire.execute(method, params) { m, p -> sendRequest(m, p, timeoutMs) }
+        else sendRequest(method, params, timeoutMs)
+
+    private suspend fun sendRequest(
+        method: String,
+        params: JSONObject,
+        timeoutMs: Long
     ): Any? {
         val id = nextId.getAndIncrement().toString()
         val deferred = CompletableDeferred<Any?>()
@@ -296,6 +316,7 @@ class HermesGatewayClient(
     }
 
     fun respond(requestId: String, result: JSONObject) {
+        if (answerCanonicalPrompt(requestId, result)) return
         sendCurrent(
             JSONObject()
                 .put("jsonrpc", "2.0")
@@ -305,12 +326,30 @@ class HermesGatewayClient(
     }
 
     fun reject(requestId: String, message: String = "Method not implemented", code: Int = -32601) {
+        // A prompt the gateway-served wire delivered is declined with its own respond verb (deny / skipped).
+        if (answerCanonicalPrompt(requestId, null)) return
         sendCurrent(
             JSONObject()
                 .put("jsonrpc", "2.0")
                 .put("id", requestId)
                 .put("error", JSONObject().put("code", code).put("message", message))
         )
+    }
+
+    /**
+     * An approval/question the gateway-served wire delivered as a server request is answered with
+     * `approval.respond`/`clarify.respond`, not a JSON-RPC response frame. False for any other request.
+     */
+    private fun answerCanonicalPrompt(requestId: String, result: JSONObject?): Boolean {
+        if (!canonical || !wire.isPrompt(requestId)) return false
+        scope.launch {
+            runCatching { wire.answer(requestId, result) { m, p -> sendRequest(m, p, PROMPT_ANSWER_TIMEOUT_MS) } }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    listener.onEvent("gateway.error", JSONObject().put("message", error.message ?: "Hermes did not take the answer"))
+                }
+        }
+        return true
     }
 
     @Synchronized
@@ -410,6 +449,9 @@ class HermesGatewayClient(
             handshakeJob?.cancel()
             rejectedSocketTickets = 0
             reconnectAttempt = 0
+            // The wire this backend speaks, read before anything (capabilities, replay, the UI's resume) is sent.
+            canonical = payload.optBoolean("session_authority", false)
+            wire.reset()
             val epoch = payload.optString("replay_epoch").takeIf { it.isNotBlank() }
             if (epoch != null) adoptReplayEpoch(epoch)
 
@@ -443,7 +485,8 @@ class HermesGatewayClient(
                 payload = payload,
                 sessionId = sid,
                 seq = seq,
-                replayed = false
+                replayed = false,
+                generation = event.generationOrNull()
             )
         )
     }
@@ -497,8 +540,14 @@ class HermesGatewayClient(
         event.sessionId?.let { if (!event.payload.has("session_id")) event.payload.put("session_id", it) }
         event.seq?.let { if (!event.payload.has("seq")) event.payload.put("seq", it) }
         if (event.replayed) event.payload.put("replayed", true)
+        // Gateway-served wire: keep each session's turn/revision current, and show its approvals and questions
+        // (events there) as the server requests the app already answers.
+        if (canonical) wire.observeEvent(event.type, event.sessionId, event.payload, event.generation, event.replayed)
         listener.onEvent(event.type, event.payload)
     }
+
+    private fun JSONObject.generationOrNull(): Long? =
+        if (has("execution_generation") && !isNull("execution_generation")) optLong("execution_generation") else null
 
     private fun startReplay(generation: Long) {
         if (generation != activeGeneration) return
@@ -539,7 +588,8 @@ class HermesGatewayClient(
                                 payload = raw.optJSONObject("payload") ?: JSONObject(),
                                 sessionId = raw.optString("session_id").takeIf { it.isNotBlank() },
                                 seq = if (raw.has("seq") && !raw.isNull("seq")) raw.optLong("seq") else null,
-                                replayed = true
+                                replayed = true,
+                                generation = raw.generationOrNull()
                             )
                         )
                     }
