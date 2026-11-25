@@ -4922,10 +4922,13 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
 
     fun answerApproval(choice: String) {
         val interaction = uiState.interaction ?: return
+        // Only what the dialog offered: a proposed file edit (Deny-only) or anything unlisted answers deny.
+        val offered = com.nousresearch.hermesmobile.data.ApprovalCards.dialogChoices(interaction.params)
+        val answer = if (choice in offered) choice else "deny"
         if (com.nousresearch.hermesmobile.data.GatewayApprovals.isGateway(interaction)) {
             // The dialog offers only what the plugin listed (once/deny); anything else is a deny.
-            answerGatewayApproval(interaction, if (choice == "once") "once" else "deny")
-        } else repository?.gateway?.respond(interaction.requestId, JSONObject().put("choice", choice))
+            answerGatewayApproval(interaction, if (answer == "once") "once" else "deny")
+        } else repository?.gateway?.respond(interaction.requestId, JSONObject().put("choice", answer))
         completeInteraction(interaction.requestId)
     }
 

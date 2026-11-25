@@ -770,15 +770,9 @@ fun InteractionDialog(
 
     when (interaction.method) {
         "approval" -> {
-            val choices = remember(interaction.requestId) {
-                val arr = p.optJSONArray("choices")
-                if (arr == null || arr.length() == 0) listOf("once", "deny")
-                else buildList { for (i in 0 until arr.length()) add(arr.optString(i)) }.filter {
-                    it in setOf("once", "session", "always", "deny") &&
-                        (it != "always" || p.optBoolean("allow_permanent", true)) &&
-                        (it != "session" || p.optBoolean("allow_session", true))
-                }.let { (it + "deny").distinct() }
-            }
+            // A proposed file edit is Deny-only here too: the dialog can't show the whole edit (Shomer, vc98).
+            val choices = remember(interaction.requestId) { com.nousresearch.hermesmobile.data.ApprovalCards.dialogChoices(p) }
+            val editDenyOnly = remember(interaction.requestId) { com.nousresearch.hermesmobile.data.ApprovalCards.proposesEdit(p) }
             AlertDialog(
                 onDismissRequest = {},
                 icon = { DialogIconBadge(Icons.Default.Security) },
@@ -789,6 +783,8 @@ fun InteractionDialog(
                         p.optString("command").takeIf { it.isNotBlank() }?.let {
                             CollapsibleCommand(it)
                         }
+                        if (editDenyOnly) Text(stringResource(R.string.approval_edit_deny_only),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 },
                 confirmButton = {

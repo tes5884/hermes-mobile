@@ -32,7 +32,7 @@ class CanonicalWire(
         var confirmToken: String? = null
     }
 
-    private data class Prompt(val kind: String, val sessionId: String, val generation: Long)
+    private data class Prompt(val kind: String, val sessionId: String, val generation: Long, val denyOnly: Boolean = false)
 
     private val sessions = HashMap<String, SessionState>()
     private val prompts = LinkedHashMap<String, Prompt>()
@@ -316,8 +316,11 @@ class CanonicalWire(
         val kind = when (type) { "approval.request" -> "approval"; "clarify.request" -> "clarify"; else -> return null }
         if (prompts.containsKey(id) || id in settled) return null
         val generation = prompt.optLongOrNull("execution_generation") ?: state(sid).generation ?: return null
-        prompts[id] = Prompt(kind, sid, generation)
-        val choices = prompt.optJSONArray("choices") ?: JSONArray()
+        // A proposed file edit (ACP `edit`): the phone can't show the whole edit and its paths, so it may only deny it
+        // (Shomer, vc98). Offered as Deny-only, and any answer to it goes out as deny.
+        val proposesEdit = kind == "approval" && prompt.has("edit") && !prompt.isNull("edit")
+        prompts[id] = Prompt(kind, sid, generation, denyOnly = proposesEdit)
+        val choices = if (proposesEdit) JSONArray().put("deny") else prompt.optJSONArray("choices") ?: JSONArray()
         val params = JSONObject().put("session_id", sid)
         if (kind == "approval") {
             params.put("request_id", id)
@@ -325,7 +328,7 @@ class CanonicalWire(
                 .put("description", prompt.optString("description"))
                 .put("choices", choices)
                 .put("allow_permanent", (0 until choices.length()).any { choices.optString(it) == "always" })
-            prompt.optJSONObject("edit")?.let { params.put("edit", it) }
+            if (proposesEdit) params.put("edit", prompt.opt("edit"))
         } else {
             params.put("question", prompt.optString("question"))
                 .put("choices", choices)
@@ -352,7 +355,7 @@ class CanonicalWire(
         profile?.let { params.put("profile", it) }
         if (prompt.kind == "approval") {
             val choice = result?.optString("choice").orEmpty()
-            params.put("choice", if (choice in APPROVAL_CHOICES) choice else "deny")
+            params.put("choice", if (!prompt.denyOnly && choice in APPROVAL_CHOICES) choice else "deny")
             send("approval.respond", params)
         } else {
             // A skip/cancel is the empty answer the owner records as skipped.

@@ -24,7 +24,9 @@ object ApprovalCards {
         val state: State = State.PENDING,
         val resolvedAtMs: Long = 0L,
         /** False on a Deny-only request (an approval from a gateway turn the phone cannot show in full). */
-        val allowOnce: Boolean = true
+        val allowOnce: Boolean = true,
+        /** Deny-only because it proposes a file edit the phone can't show in full ([proposesEdit]); the card says so. */
+        val editDenyOnly: Boolean = false
     ) {
         /** Hermes' [description] is a sentence written for the user, not just the name of the pattern that stopped it. */
         val plainDescription: Boolean get() = !CommandSummary.isPatternLabel(description, reason)
@@ -54,12 +56,32 @@ object ApprovalCards {
             description.lineSequence().filter { it.isNotBlank() }.drop(1).joinToString(" ").trim()
     }
 
+    /**
+     * A request that carries a proposed file edit (canonical ACP `edit`: paths plus old/new text). The phone does not
+     * show that whole edit and every path it touches yet, so Allow would apply content nobody saw: such a request is
+     * Deny-only on both the inline card and the dialog, whatever choices it lists (Shomer, vc98).
+     */
+    fun proposesEdit(params: JSONObject): Boolean = params.has("edit") && !params.isNull("edit")
+
     /** What an approval request offers on this card: once (unless the request is Deny-only), always (only when Hermes allows it), deny. */
     fun choices(params: JSONObject): List<String> {
+        if (proposesEdit(params)) return listOf("deny")
         val arr = params.optJSONArray("choices")
         val offered = if (arr == null || arr.length() == 0) listOf("once", "deny") else (0 until arr.length()).map { arr.optString(it) }
         val always = "always" in offered && params.optBoolean("allow_permanent", true) && !params.optBoolean("smart_denied", false)
         return listOfNotNull("once".takeIf { it in offered }, "always".takeIf { always }, "deny")
+    }
+
+    /** What the approval dialog offers (it keeps "session"); deny always last, and only deny for a [proposesEdit] request. */
+    fun dialogChoices(params: JSONObject): List<String> {
+        if (proposesEdit(params)) return listOf("deny")
+        val arr = params.optJSONArray("choices")
+        if (arr == null || arr.length() == 0) return listOf("once", "deny")
+        return (0 until arr.length()).map { arr.optString(it) }.filter {
+            it in setOf("once", "session", "always", "deny") &&
+                (it != "always" || params.optBoolean("allow_permanent", true)) &&
+                (it != "session" || params.optBoolean("allow_session", true))
+        }.filter { it != "deny" }.distinct() + "deny"
     }
 
     fun fromRequest(requestId: String, params: JSONObject, nowMs: Long): Card = Card(
@@ -69,7 +91,8 @@ object ApprovalCards {
         reason = params.optString("pattern_key").trim().takeIf { it.isNotBlank() && it != params.optString("description").trim() }.orEmpty(),
         allowAlways = "always" in choices(params),
         createdAtMs = nowMs,
-        allowOnce = "once" in choices(params)
+        allowOnce = "once" in choices(params),
+        editDenyOnly = proposesEdit(params)
     )
 
     fun stateFor(choice: String): State = when (choice) {

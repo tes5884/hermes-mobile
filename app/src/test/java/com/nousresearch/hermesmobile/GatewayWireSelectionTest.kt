@@ -88,6 +88,27 @@ class GatewayWireSelectionTest {
         } finally { c.close() }
     }
 
+    @Test fun aCanonicalFileEditGoesOutAsADenyWhateverIsTapped() = runBlocking {
+        val w = Wire(); val e = Events(); val c = client(w, e)
+        try {
+            c.connect(); until { w.sockets.size == 1 }; val s = w.sockets[0]; s.ready(authority = true)
+            val pending = async { c.requestObject("session.resume", resumeParams()) }
+            until { s.frames.any { it.optString("method") == "session.resume" } }
+            s.reply(s.last("session.resume").getString("id"), JSONObject().put("session_id", "s1").put("stored_session_id", "s1").put("revision", 1).put("execution_generation", 1))
+            pending.await()
+            s.event("approval.request", "s1", JSONObject().put("kind", "approval").put("prompt_id", "e1").put("execution_generation", 2)
+                .put("command", "Edit app/config.py").put("description", "Approve proposed file change")
+                .put("choices", org.json.JSONArray(listOf("once", "deny")))
+                .put("edit", JSONObject().put("path", "app/config.py").put("old_text", "a").put("new_text", "b")), 2)
+            until { e.requests.isNotEmpty() }
+            val request = e.requests.single()
+            assertEquals(listOf("deny"), ApprovalCards.choices(request.params)); assertEquals(listOf("deny"), ApprovalCards.dialogChoices(request.params))
+            c.respond("e1", JSONObject().put("choice", "once"))
+            until { s.frames.any { it.optString("method") == "approval.respond" } }
+            assertEquals("deny", s.last("approval.respond").getJSONObject("params").getString("choice"))
+        } finally { c.close() }
+    }
+
     @Test fun compatibilityStripsAnOptionalKeyTheCanonicalRefusalNames() = runBlocking {
         val w = Wire(); val e = Events(); val c = client(w, e)
         try {

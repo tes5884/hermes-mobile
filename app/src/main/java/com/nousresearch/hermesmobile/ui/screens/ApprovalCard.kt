@@ -112,6 +112,8 @@ internal fun InlineApprovalCard(card: ApprovalCards.Card, botName: String, onAns
                 }
             }
             if (pending) {
+                if (card.editDenyOnly) Text(stringResource(R.string.approval_edit_deny_only), Modifier.padding(top = 8.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
                 // Neither button is focused by default; Approve once is the filled one, Deny the outline.
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

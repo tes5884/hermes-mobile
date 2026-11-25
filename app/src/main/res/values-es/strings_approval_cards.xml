@@ -5,6 +5,7 @@
     <string name="approval_always">Permitir siempre</string>
     <string name="approval_always_sub">%s no volverá a preguntar por este tipo de comando</string>
     <string name="approval_always_asks">Este tipo siempre pregunta</string>
+    <string name="approval_edit_deny_only">Es un cambio de archivo y el teléfono aún no puede mostrar toda la edición, así que aquí solo puedes denegarlo. Para aprobarlo, revísalo en el escritorio.</string>
     <string name="approval_details">Detalles</string>
     <string name="approval_hide_details">Ocultar detalles</string>
     <string name="approval_reason">Pregunta porque: %s</string>

@@ -5,6 +5,7 @@
     <string name="approval_always">Always allow</string>
     <string name="approval_always_sub">%s won\'t ask again for this kind of command</string>
     <string name="approval_always_asks">This kind always asks</string>
+    <string name="approval_edit_deny_only">This is a file change, and the phone can\'t show the whole edit yet, so you can only deny it here. To approve it, review it on the desktop.</string>
     <string name="approval_details">Details</string>
     <string name="approval_hide_details">Hide details</string>
     <string name="approval_reason">Asks because: %s</string>
