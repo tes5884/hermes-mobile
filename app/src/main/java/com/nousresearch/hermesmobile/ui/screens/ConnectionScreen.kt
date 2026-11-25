@@ -40,8 +40,19 @@ fun ConnectionScreen(
     onNative: (String?) -> Unit,
     onSessionToken: (String) -> Unit,
     onNoAuth: () -> Unit,
-    onCancelSetup: () -> Unit
+    onCancelSetup: () -> Unit,
+    edit: com.nousresearch.hermesmobile.ConnectionEditState? = null,
+    undo: GatewayConfig? = null,
+    onEdit: (String) -> Unit = {},
+    onSaveEdit: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onCancelEdit: () -> Unit = {},
+    onUndoEdit: () -> Unit = {}
 ) {
+    edit?.let { e ->
+        connections.firstOrNull { it.id == e.id }?.let { cfg ->
+            ConnectionEditDialog(cfg, e, onSave = { l, a, p -> onSaveEdit(cfg.id, l, a, p) }, onCancel = onCancelEdit)
+        }
+    }
     var label by remember(discovery?.draft?.id) { mutableStateOf(discovery?.draft?.label.orEmpty()) }
     var url by remember(discovery?.draft?.id) { mutableStateOf(discovery?.draft?.baseUrl.orEmpty()) }
     var headers by remember(discovery?.draft?.id) { mutableStateOf(discovery?.draft?.extraHeaders?.entries?.joinToString("\n") { "${it.key}: ${it.value}" }.orEmpty()) }
@@ -119,6 +130,10 @@ fun ConnectionScreen(
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        undo?.takeIf { it.id == connection.id }?.let { ConnectionUndoLine(it, connection, onUndoEdit) }
+                                    }
+                                    IconButton(onClick = { onEdit(connection.id) }) {
+                                        Icon(Icons.Default.Edit, stringResource(R.string.conn_edit))
                                     }
                                     TextButton(onClick = { onConnectSaved(connection.id) }, enabled = !busy) { Text(stringResource(R.string.ui_1a2303ede0)) }
                                     IconButton(onClick = { onForget(connection.id) }, enabled = !busy) {

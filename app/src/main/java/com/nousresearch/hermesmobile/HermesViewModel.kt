@@ -63,6 +63,9 @@ data class PendingSessionModelChange(
     val message: String
 )
 
+/** An open Edit dialog for saved connection [id]. */
+data class ConnectionEditState(val id: String, val busy: Boolean = false, val error: String? = null)
+
 private data class SessionModelPin(
     val profile: String,
     val provider: String,
@@ -75,6 +78,10 @@ data class HermesUiState(
     val savedConfig: GatewayConfig? = null,
     val connections: List<GatewayConfig> = emptyList(),
     val activeConnectionId: String? = null,
+    /** The saved connection whose Edit dialog is open: busy while the new address is checked, its error stays there. */
+    val connectionEdit: ConnectionEditState? = null,
+    /** The connection as it was before the last edit, offered as Undo on its row until the next connection change. */
+    val connectionUndo: GatewayConfig? = null,
     val connectionDiscovery: GatewayDiscovery? = null,
     val authLaunchUrl: String? = null,
     val status: GatewayStatus? = null,
@@ -738,6 +745,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
             activeConnectionId = snapshot.active?.id,
             selectedProfile = snapshot.active?.selectedProfile ?: "default",
             capabilityProfile = snapshot.active?.selectedProfile ?: "default",
+            connectionEdit = uiState.connectionEdit?.takeIf { it.id != id },
+            connectionUndo = uiState.connectionUndo?.takeIf { it.id != id },
             snackbar = string(R.string.i18n_vm_conn_removed)
         )
     }
@@ -745,6 +754,118 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
     fun addAnotherConnection() {
         disconnect(clearSaved = false)
         uiState = uiState.copy(savedConfig = null, activeConnectionId = null, connectionDiscovery = null)
+    }
+
+    private var connectionEditJob: Job? = null
+
+    /** Opens the Edit dialog for saved connection [id] (name, address, port). */
+    fun startConnectionEdit(id: String) {
+        if (store.snapshot().connections.none { it.id == id }) return
+        connectionEditJob?.cancel()
+        uiState = uiState.copy(connectionEdit = ConnectionEditState(id))
+    }
+
+    /** Cancel: nothing was saved; a check still running is dropped. */
+    fun cancelConnectionEdit() {
+        connectionEditJob?.cancel()
+        connectionEditJob = null
+        uiState = uiState.copy(connectionEdit = null)
+    }
+
+    /**
+     * Saves an edit of connection [id] in place (Tzvi 2026-11-24). Same id, so its drafts, outbox, folders, push
+     * accounts and chats stay with it. A new address is saved only after it answers as Hermes (/api/status); until
+     * then the old entry is untouched and Cancel leaves it so. The sign-in follows the edit per [ConnectionEdit.keepsSignIn].
+     */
+    fun saveConnectionEdit(id: String, label: String, address: String, port: String) {
+        val previous = store.snapshot().connections.firstOrNull { it.id == id } ?: return cancelConnectionEdit()
+        val newUrl = try {
+            ConnectionEdit.compose(address, port)
+        } catch (t: IllegalArgumentException) {
+            uiState = uiState.copy(connectionEdit = ConnectionEditState(id, error = connectionEditProblem(t)))
+            return
+        }
+        val updated = ConnectionEdit.apply(previous, label, newUrl)
+        connectionEditJob?.cancel()
+        if (!ConnectionEdit.addressChanged(previous.baseUrl, newUrl)) {
+            commitConnectionEdit(previous, updated, addressChanged = false)
+            return
+        }
+        connectionEditJob = viewModelScope.launch {
+            uiState = uiState.copy(connectionEdit = ConnectionEditState(id, busy = true))
+            val probe: Result<GatewayStatus> = try {
+                Result.success(withTimeout(CONNECTION_EDIT_PROBE_MS) {
+                    HermesAuthClient(updated.baseUrl, updated.extraHeaders).status()
+                })
+            } catch (t: TimeoutCancellationException) {
+                Result.failure(java.net.ConnectException("connect timed out"))
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            if (uiState.connectionEdit?.id != id) return@launch
+            val status = probe.getOrElse { t ->
+                uiState = uiState.copy(connectionEdit = ConnectionEditState(id, error = string(R.string.conn_edit_unreachable, updated.baseUrl,
+                    t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName)))
+                return@launch
+            }
+            if (!ConnectionEdit.looksLikeHermes(status)) {
+                uiState = uiState.copy(connectionEdit = ConnectionEditState(id, error = string(R.string.conn_edit_not_hermes, updated.baseUrl)))
+                return@launch
+            }
+            // Re-read the entry: a cookie may have rotated while the check ran (the edit applies on top of it); one
+            // forgotten meanwhile is not brought back.
+            val current = store.snapshot().connections.firstOrNull { it.id == id }
+            if (current == null) {
+                uiState = uiState.copy(connectionEdit = null)
+                return@launch
+            }
+            commitConnectionEdit(current, ConnectionEdit.apply(current, label, newUrl), ConnectionEdit.addressChanged(current.baseUrl, newUrl))
+        }
+    }
+
+    /** Undo the last edit: the connection goes back to its old name, address and sign-in (no check: it is where it was). */
+    fun undoConnectionEdit() {
+        val previous = uiState.connectionUndo ?: return
+        val current = store.snapshot().connections.firstOrNull { it.id == previous.id }
+        if (current == null) {
+            uiState = uiState.copy(connectionUndo = null)
+            return
+        }
+        connectionEditJob?.cancel()
+        commitConnectionEdit(current, previous, addressChanged = ConnectionEdit.addressChanged(current.baseUrl, previous.baseUrl), undo = true)
+    }
+
+    private fun commitConnectionEdit(previous: GatewayConfig, updated: GatewayConfig, addressChanged: Boolean, undo: Boolean = false) {
+        val id = previous.id
+        val storeActive = store.snapshot().activeId == id
+        store.save(updated, makeActive = storeActive)
+        // Per-server state from the old address goes: the cached group rooms (their seqs belong to that backend).
+        // The socket's own state (canonical wire revisions, live sessions, approvals) is rebuilt by the reconnect.
+        if (addressChanged) {
+            runCatching { com.nousresearch.hermesmobile.data.RoomCache(java.io.File(getApplication<Application>().filesDir, "room_cache"), id).clear() }
+        }
+        val open = uiState.activeConnectionId == id
+        if (open && addressChanged) {
+            disconnect(clearSaved = false)
+            connect(updated, silent = false)
+        }
+        val snapshot = store.snapshot()
+        uiState = uiState.copy(
+            connections = snapshot.connections,
+            savedConfig = if (uiState.savedConfig?.id == id) updated else uiState.savedConfig,
+            connectionEdit = null,
+            connectionUndo = if (undo || previous == updated) null else previous,
+            snackbar = string(if (undo) R.string.conn_edit_undone else R.string.conn_edit_saved)
+        )
+    }
+
+    private fun connectionEditProblem(t: Throwable): String = when ((t as? ConnectionEdit.EditException)?.problem) {
+        ConnectionEdit.Problem.BAD_PORT -> string(R.string.conn_edit_bad_port)
+        ConnectionEdit.Problem.PORT_CONFLICT -> string(R.string.conn_edit_port_conflict)
+        ConnectionEdit.Problem.BAD_ADDRESS -> string(R.string.conn_edit_bad_address)
+        null -> t.message ?: string(R.string.conn_edit_bad_address)
     }
 
     private fun roomCache(): com.nousresearch.hermesmobile.data.RoomCache? =
@@ -5549,5 +5670,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         private const val SESSION_BUSY_RETRY_MS = 6_000L
         private const val SESSION_BUSY_RETRY_INTERVAL_MS = 150L
         private const val QUEUE_HANDOFF_MS = 10_000L
+        /** How long Edit waits for the new address to answer /api/status before saying it is unreachable. */
+        private const val CONNECTION_EDIT_PROBE_MS = 15_000L
     }
 }

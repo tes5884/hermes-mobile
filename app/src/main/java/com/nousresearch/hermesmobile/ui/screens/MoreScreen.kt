@@ -121,8 +121,19 @@ fun GatewaysScreen(
     onSignOut: () -> Unit,
     onSwitchConnection: (String) -> Unit,
     onForgetConnection: (String) -> Unit,
-    onAddConnection: () -> Unit
+    onAddConnection: () -> Unit,
+    edit: com.nousresearch.hermesmobile.ConnectionEditState? = null,
+    undo: GatewayConfig? = null,
+    onEditConnection: (String) -> Unit = {},
+    onSaveEdit: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onCancelEdit: () -> Unit = {},
+    onUndoEdit: () -> Unit = {}
 ) {
+    edit?.let { e ->
+        connections.firstOrNull { it.id == e.id }?.let { cfg ->
+            ConnectionEditDialog(cfg, e, onSave = { l, a, p -> onSaveEdit(cfg.id, l, a, p) }, onCancel = onCancelEdit)
+        }
+    }
     var confirmForget by remember { mutableStateOf<GatewayConfig?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 22.dp)) {
         item {
@@ -140,6 +151,7 @@ fun GatewaysScreen(
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (!active) TextButton(onClick = { onSwitchConnection(connection.id) }) { Text(stringResource(R.string.ui_39921a740b)) }
+                        IconButton(onClick = { onEditConnection(connection.id) }) { Icon(Icons.Default.Edit, stringResource(R.string.conn_edit)) }
                         IconButton(onClick = { confirmForget = connection }) { Icon(Icons.Default.DeleteOutline, stringResource(R.string.ui_a6bd489d95)) }
                     }
                 }
@@ -147,6 +159,7 @@ fun GatewaysScreen(
                 Text(connection.displayLabel, style = MaterialTheme.typography.bodyLarge)
                 Text(connection.baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(authLabel(connection), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                undo?.takeIf { it.id == connection.id }?.let { ConnectionUndoLine(it, connection, onUndoEdit) }
             }
         }
         item {

@@ -1,0 +1,24 @@
+<resources>
+    <!-- Edit a saved gateway connection in place (Tzvi 2026-11-24) -->
+    <string name="conn_edit">Edit</string>
+    <string name="conn_edit_title">Edit connection</string>
+    <string name="conn_edit_name">Name</string>
+    <string name="conn_edit_address">Address</string>
+    <string name="conn_edit_port">Port</string>
+    <string name="conn_edit_port_hint">Blank uses the default (80 for http, 443 for https)</string>
+    <string name="conn_edit_will_connect">Will connect to %1$s</string>
+    <string name="conn_edit_signin_kept">Your sign-in is kept. You\'ll only sign in again if the server asks.</string>
+    <string name="conn_edit_signin_again">This is a different host, so you\'ll sign in again if it asks. Extra headers are cleared.</string>
+    <string name="conn_edit_keeps_chats">Chats, drafts and notifications stay with this connection. Nothing is saved until the new address answers as Hermes.</string>
+    <string name="conn_edit_save">Check and save</string>
+    <string name="conn_edit_checking">Checking…</string>
+    <string name="conn_edit_bad_port">The port must be a number from 1 to 65535, or blank.</string>
+    <string name="conn_edit_port_conflict">The address already includes a different port. Remove it from the address or the port field.</string>
+    <string name="conn_edit_bad_address">Enter the gateway address, like http://100.107.44.104</string>
+    <string name="conn_edit_unreachable">Can\'t reach Hermes at %1$s. Nothing was changed. (%2$s)</string>
+    <string name="conn_edit_not_hermes">%1$s answered, but it isn\'t a Hermes gateway. Nothing was changed.</string>
+    <string name="conn_edit_saved">Connection updated</string>
+    <string name="conn_edit_undone">Change undone</string>
+    <string name="conn_edit_was">Changed from %1$s</string>
+    <string name="conn_edit_undo">Undo</string>
+</resources>

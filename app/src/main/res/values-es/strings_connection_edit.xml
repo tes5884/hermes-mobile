@@ -1,0 +1,24 @@
+<resources>
+    <!-- Editar una conexión guardada sin borrarla (Tzvi 2026-11-24) -->
+    <string name="conn_edit">Editar</string>
+    <string name="conn_edit_title">Editar conexión</string>
+    <string name="conn_edit_name">Nombre</string>
+    <string name="conn_edit_address">Dirección</string>
+    <string name="conn_edit_port">Puerto</string>
+    <string name="conn_edit_port_hint">En blanco usa el predeterminado (80 para http, 443 para https)</string>
+    <string name="conn_edit_will_connect">Se conectará a %1$s</string>
+    <string name="conn_edit_signin_kept">Se mantiene tu sesión. Solo tendrás que iniciar sesión de nuevo si el servidor lo pide.</string>
+    <string name="conn_edit_signin_again">Es otro host: iniciarás sesión de nuevo si lo pide. Las cabeceras extra se borran.</string>
+    <string name="conn_edit_keeps_chats">Los chats, borradores y notificaciones siguen con esta conexión. No se guarda nada hasta que la nueva dirección responda como Hermes.</string>
+    <string name="conn_edit_save">Comprobar y guardar</string>
+    <string name="conn_edit_checking">Comprobando…</string>
+    <string name="conn_edit_bad_port">El puerto debe ser un número de 1 a 65535, o quedar en blanco.</string>
+    <string name="conn_edit_port_conflict">La dirección ya incluye otro puerto. Quítalo de la dirección o del campo de puerto.</string>
+    <string name="conn_edit_bad_address">Introduce la dirección del gateway, como http://100.107.44.104</string>
+    <string name="conn_edit_unreachable">No se puede alcanzar Hermes en %1$s. No se cambió nada. (%2$s)</string>
+    <string name="conn_edit_not_hermes">%1$s respondió, pero no es un gateway Hermes. No se cambió nada.</string>
+    <string name="conn_edit_saved">Conexión actualizada</string>
+    <string name="conn_edit_undone">Cambio deshecho</string>
+    <string name="conn_edit_was">Antes: %1$s</string>
+    <string name="conn_edit_undo">Deshacer</string>
+</resources>

@@ -83,7 +83,13 @@ fun HermesMobileApp(vm: HermesViewModel = viewModel()) {
                 onNative = vm::startNativeSignIn,
                 onSessionToken = vm::connectWithSessionToken,
                 onNoAuth = vm::connectDiscoveredWithoutAuth,
-                onCancelSetup = vm::cancelConnectionSetup
+                onCancelSetup = vm::cancelConnectionSetup,
+                edit = s.connectionEdit,
+                undo = s.connectionUndo,
+                onEdit = vm::startConnectionEdit,
+                onSaveEdit = vm::saveConnectionEdit,
+                onCancelEdit = vm::cancelConnectionEdit,
+                onUndoEdit = vm::undoConnectionEdit
             )
             return@HermesTheme
         }
@@ -436,7 +442,13 @@ fun HermesMobileApp(vm: HermesViewModel = viewModel()) {
                         onSignOut = vm::signOutActive,
                         onSwitchConnection = vm::switchConnection,
                         onForgetConnection = vm::forgetConnection,
-                        onAddConnection = vm::addAnotherConnection
+                        onAddConnection = vm::addAnotherConnection,
+                        edit = s.connectionEdit,
+                        undo = s.connectionUndo,
+                        onEditConnection = vm::startConnectionEdit,
+                        onSaveEdit = vm::saveConnectionEdit,
+                        onCancelEdit = vm::cancelConnectionEdit,
+                        onUndoEdit = vm::undoConnectionEdit
                     )
                     MainSection.NOTIFICATIONS -> com.nousresearch.hermesmobile.push.PushSettings(
                         s.savedConfig, s.selectedProfile, s.profiles.map { it.name },
