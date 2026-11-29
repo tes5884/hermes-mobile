@@ -34,6 +34,15 @@ object GatewayApprovals {
     /** Listed gateway approvals whose twin the wire has not delivered or settled ([wireIds]: the wire's request ids). */
     fun notOnWire(listed: List<ServerInteraction>, wireIds: Set<String>): List<ServerInteraction> =
         listed.filter { it.requestId.removePrefix(PREFIX) !in wireIds }
+
+    /**
+     * Hermes did not confirm the wire answer to [wireRequestId] (the RPC failed or timed out, Shomer t_5a8bbbfa): its card
+     * no longer claims an answer, so it leaves the wire's ids and the next listing shows the plugin twin, answerable,
+     * if the approval still waits. One that went in after all is no longer listed (or its answer comes back
+     * already_resolved): nothing is answered twice. A card still waiting is kept.
+     */
+    fun unconfirmedWireAnswer(cards: List<ApprovalCards.Card>, wireRequestId: String): List<ApprovalCards.Card> =
+        cards.filterNot { it.requestId == wireRequestId && it.state != ApprovalCards.State.PENDING }
     fun isGateway(request: ServerInteraction): Boolean = isGateway(request.requestId) && request.params.optString(TOKEN).isNotBlank()
     fun token(request: ServerInteraction): String = request.params.optString(TOKEN)
     fun session(request: ServerInteraction): String = request.params.optString("session_id")

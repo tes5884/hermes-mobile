@@ -343,11 +343,14 @@ class HermesGatewayClient(
     private fun answerCanonicalPrompt(requestId: String, result: JSONObject?): Boolean {
         if (!canonical || !wire.isPrompt(requestId)) return false
         scope.launch {
-            runCatching { wire.answer(requestId, result) { m, p -> sendRequest(m, p, PROMPT_ANSWER_TIMEOUT_MS) } }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    listener.onEvent("gateway.error", JSONObject().put("message", error.message ?: "Hermes did not take the answer"))
-                }
+            try {
+                wire.answer(requestId, result) { m, p -> sendRequest(m, p, PROMPT_ANSWER_TIMEOUT_MS) }
+            } catch (error: Throwable) {
+                // Failed or timed out (a timeout is a cancellation too, but not this client closing): the app is told
+                // which prompt, so its card stops counting as answered (Shomer t_5a8bbbfa).
+                val unconfirmed = CanonicalWire.answerUnconfirmed(requestId, error) ?: throw error
+                listener.onEvent(CanonicalWire.ANSWER_UNCONFIRMED, unconfirmed)
+            }
         }
         return true
     }

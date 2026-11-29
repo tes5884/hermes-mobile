@@ -398,6 +398,23 @@ class CanonicalWire(
         val APPROVAL_CHOICES = setOf("once", "session", "always", "deny")
         private val FENCE_REASONS = setOf("revision_conflict", "stale_generation")
 
+        /** The client's event for an answer to one of this wire's prompts that Hermes did not confirm (Shomer t_5a8bbbfa). */
+        const val ANSWER_UNCONFIRMED = "prompt.answer_unconfirmed"
+
+        /**
+         * [answer] took the prompt off this wire before its `approval.respond`/`clarify.respond` went out, so when that RPC
+         * fails, or gets no reply within the answer timeout, the prompt cannot be answered here again and the app must not
+         * keep treating it as answered. The payload of [ANSWER_UNCONFIRMED]: `prompt_id`, `timed_out` (the answer may still
+         * have gone in) and `message`. A timeout is a [kotlinx.coroutines.TimeoutCancellationException], a cancellation that
+         * is NOT the client closing; any other cancellation is the client shutting down: null, nothing left to tell.
+         */
+        fun answerUnconfirmed(requestId: String, error: Throwable): JSONObject? {
+            val timedOut = error is kotlinx.coroutines.TimeoutCancellationException
+            if (error is kotlinx.coroutines.CancellationException && !timedOut) return null
+            val message = if (timedOut) "Hermes didn't confirm your answer." else error.message?.takeIf { it.isNotBlank() } ?: "Hermes did not take the answer"
+            return JSONObject().put("prompt_id", requestId).put("timed_out", timedOut).put("message", message)
+        }
+
         /** `<model> --provider <id> [--session]` -> `{model, provider}`; anything else stays a config.set. */
         fun pickerModel(value: String): JSONObject? {
             val tokens = value.trim().split(Regex("\\s+")).filter { it.isNotBlank() }

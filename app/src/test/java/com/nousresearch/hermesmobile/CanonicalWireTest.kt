@@ -4,6 +4,7 @@ import com.nousresearch.hermesmobile.data.CanonicalWire
 import com.nousresearch.hermesmobile.data.GatewayRpcException
 import com.nousresearch.hermesmobile.data.ServerInteraction
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -228,6 +229,88 @@ class CanonicalWireTest {
         assertEquals(listOf("deny"), com.nousresearch.hermesmobile.data.ApprovalCards.dialogChoices(delivered.single().params))
         w.answer("e9", JSONObject().put("choice", "once")) { m, p -> g.send(m, p) }
         assertEquals("deny", g.calls.last().second.getString("choice"))
+    }
+
+    // ---- a wire answer Hermes did not confirm (Shomer t_5a8bbbfa) ----------------------------------------------
+
+    private val ezraChat = com.nousresearch.hermesmobile.data.GatewayApprovals.Watch("home", "ezra", sid)
+    private fun pluginTwin(id: String) = com.nousresearch.hermesmobile.data.GatewayApprovals.interaction(ezraChat, JSONObject()
+        .put("request_id", id).put("token", "tok-$id").put("command", "rm -rf /tmp/x").put("choices", JSONArray(listOf("once", "deny"))))!!
+
+    private class Tapped(val wire: CanonicalWire, val cards: List<com.nousresearch.hermesmobile.data.ApprovalCards.Card>, val error: Throwable?)
+
+    /** The wire delivers approval 449d, Tzvi taps Approve on its card (answered, as the app saves it) and the wire answer runs [reply]. */
+    private suspend fun tapApprove(reply: suspend () -> Any?): Tapped {
+        val g = Gateway(); val delivered = mutableListOf<ServerInteraction>(); val w = wire(delivered)
+        opened(w, g)
+        w.observeEvent("approval.request", sid, JSONObject().put("prompt_id", "449d").put("execution_generation", 3).put("command", "rm -rf /tmp/x")
+            .put("choices", JSONArray(listOf("once", "deny", "always"))), 3, false)
+        val request = delivered.single()
+        val shown = com.nousresearch.hermesmobile.data.ApprovalCards.upsert(emptyList(),
+            com.nousresearch.hermesmobile.data.ApprovalCards.fromRequest(request.requestId, request.params, 1_000L))
+        val cards = com.nousresearch.hermesmobile.data.ApprovalCards.resolve(shown, "449d", "once", 2_000L)
+        val error = runCatching { w.answer("449d", JSONObject().put("choice", "once")) { m, p -> g.send(m, p); reply() } }.exceptionOrNull()
+        assertEquals("approval.respond", g.calls.last().first)
+        return Tapped(w, cards, error)
+    }
+
+    private fun wireIds(cards: List<com.nousresearch.hermesmobile.data.ApprovalCards.Card>) = cards.map { it.requestId }.toSet()
+
+    @Test fun anAnswerThatTimesOutBringsBackTheStillPendingApprovalToAnswer() = runBlocking {
+        // approval.respond never answered: the client's 30 s timeout (here 20 ms) on a reply that never comes.
+        val t = tapApprove { withTimeout(20) { kotlinx.coroutines.CompletableDeferred<Any?>().await() } }
+        val error = t.error ?: return@runBlocking fail("the timeout must reach the client")
+        val event = CanonicalWire.answerUnconfirmed("449d", error) ?: return@runBlocking fail("a timeout is not the client closing")
+        assertEquals("449d", event.getString("prompt_id")); assertTrue(event.getBoolean("timed_out"))
+        // The wire took the prompt before sending: it cannot be answered there again.
+        assertFalse(t.wire.isPrompt("449d"))
+        assertFalse(t.wire.answer("449d", JSONObject().put("choice", "once")) { _, _ -> fail("nothing to resend"); null })
+        // The plugin still lists it. At f6c0ac4 the answered card hid it on every poll: nothing to tap until it expired.
+        val listing = listOf(pluginTwin("449d"))
+        assertTrue(com.nousresearch.hermesmobile.data.GatewayApprovals.notOnWire(listing, wireIds(t.cards)).isEmpty())
+        // Unconfirmed: the card stops claiming the answer, and the listing brings it back, answerable through the plugin.
+        val after = com.nousresearch.hermesmobile.data.GatewayApprovals.unconfirmedWireAnswer(t.cards, "449d")
+        assertTrue(after.none { it.requestId == "449d" })
+        val back = com.nousresearch.hermesmobile.data.GatewayApprovals.notOnWire(listing, wireIds(after)).single()
+        assertEquals("gw:449d", back.requestId)
+        assertTrue(com.nousresearch.hermesmobile.data.GatewayApprovals.isGateway(back))
+        assertEquals(listOf("once", "deny"), com.nousresearch.hermesmobile.data.ApprovalCards.dialogChoices(back.params))
+    }
+
+    @Test fun anAnswerTheGatewayRefusedBringsItBackToo() = runBlocking {
+        val t = tapApprove { throw GatewayRpcException("stale_generation", code = 4009) }
+        val event = CanonicalWire.answerUnconfirmed("449d", t.error!!)!!
+        assertFalse(event.getBoolean("timed_out")); assertEquals("stale_generation", event.getString("message"))
+        val after = com.nousresearch.hermesmobile.data.GatewayApprovals.unconfirmedWireAnswer(t.cards, "449d")
+        assertEquals(listOf("gw:449d"), com.nousresearch.hermesmobile.data.GatewayApprovals.notOnWire(listOf(pluginTwin("449d")), wireIds(after)).map { it.requestId })
+        // Never sent at all (socket gone): the same.
+        assertEquals("449d", CanonicalWire.answerUnconfirmed("449d", com.nousresearch.hermesmobile.data.GatewayNotSentException("x"))!!.getString("prompt_id"))
+    }
+
+    @Test fun aConfirmedAnswerKeepsOneCardAndTheClientClosingSaysNothing() = runBlocking {
+        val t = tapApprove { JSONObject().put("ok", true) }
+        assertNull(t.error)
+        // Answered and confirmed: the answered card keeps the twin away (one approval on screen, never two).
+        assertTrue(com.nousresearch.hermesmobile.data.GatewayApprovals.notOnWire(listOf(pluginTwin("449d")), wireIds(t.cards)).isEmpty())
+        // A card still waiting is never dropped by an unconfirmed answer to it.
+        val waiting = listOf(com.nousresearch.hermesmobile.data.ApprovalCards.Card("449d", "d", "c", createdAtMs = 1))
+        assertEquals(waiting, com.nousresearch.hermesmobile.data.GatewayApprovals.unconfirmedWireAnswer(waiting, "449d"))
+        // The client shutting down cancels the answer: no event (the connection's approvals go with it).
+        assertNull(CanonicalWire.answerUnconfirmed("449d", kotlinx.coroutines.CancellationException("closed")))
+    }
+
+    @Test fun anUnconfirmedAnswerIsWiredFromTheClientToTheCard() {
+        val client = File("src/main/java/com/nousresearch/hermesmobile/data/HermesGatewayClient.kt").readText()
+        val answer = client.substringAfter("private fun answerCanonicalPrompt(").substringBefore("\n    }\n")
+        assertTrue(answer.contains("CanonicalWire.answerUnconfirmed(requestId, error) ?: throw error"))
+        assertTrue(answer.contains("listener.onEvent(CanonicalWire.ANSWER_UNCONFIRMED, unconfirmed)"))
+        assertFalse("a timeout is a CancellationException: it must not be rethrown unseen", answer.contains("if (error is CancellationException) throw error"))
+        val vm = File("src/main/java/com/nousresearch/hermesmobile/HermesViewModel.kt").readText()
+        assertTrue(vm.contains("CanonicalWire.ANSWER_UNCONFIRMED -> unconfirmedWireAnswer(payload)"))
+        val handle = vm.substringAfter("private fun unconfirmedWireAnswer(").substringBefore("\n    }\n")
+        assertTrue(handle.contains("GatewayApprovals.unconfirmedWireAnswer(uiState.approvalCards, id)"))
+        assertTrue(handle.contains("approvalStore.save(") && handle.contains("gatewayApprovalsPoke.trySend(Unit)"))
+        assertTrue(vm.substringAfter("fun answerInlineApproval(").substringBefore("\n    }\n").contains("wireAnswerStores[requestId] ="))
     }
 
     @Test fun aCardAnsweredElsewhereSendsNothingWhenTappedLate() = runBlocking {

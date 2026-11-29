@@ -5221,6 +5221,32 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         clearApprovalNotices(session)
     }
 
+    /** Where each card answered on the wire was saved, until Hermes confirms or not (a chat may be left meanwhile). */
+    private val wireAnswerStores = LinkedHashMap<String, Pair<String, String>>()
+
+    /**
+     * Hermes did not confirm a wire answer (failed, timed out; Shomer t_5a8bbbfa). The card no longer claims it, here and
+     * where it was saved, so it stops hiding the plugin twin, and the listing is asked at once: if the approval still
+     * waits, it is back as a card to answer (or in the dialog); if the answer went in after all, it is not listed.
+     */
+    private fun unconfirmedWireAnswer(payload: JSONObject) {
+        val id = payload.optString("prompt_id").takeIf { it.isNotBlank() } ?: return
+        val store = wireAnswerStores.remove(id)
+        if (id in wireSettledApprovals) return // settled meanwhile: nothing waits, nothing to say
+        val cards = com.nousresearch.hermesmobile.data.GatewayApprovals.unconfirmedWireAnswer(uiState.approvalCards, id)
+        if (cards != uiState.approvalCards) {
+            uiState = uiState.copy(approvalCards = cards)
+            uiState.activeChat?.let { approvalStore.save(it.profile, it.storedSessionId, cards) }
+        }
+        store?.takeIf { (profile, sid) -> uiState.activeChat?.let { it.profile == profile && it.storedSessionId == sid } != true }?.let { (profile, sid) ->
+            val saved = approvalStore.load(profile, sid)
+            val kept = com.nousresearch.hermesmobile.data.GatewayApprovals.unconfirmedWireAnswer(saved, id)
+            if (kept != saved) approvalStore.save(profile, sid, kept)
+        }
+        uiState = uiState.copy(error = payload.optString("message").ifBlank { "Hermes did not take the answer" })
+        gatewayApprovalsPoke.trySend(Unit)
+    }
+
     /** The key a notice of the chat on screen carries (as [HermesMobileApp] sets [com.nousresearch.hermesmobile.push.AppPresence]). */
     private fun openNoticeSession(): String? =
         if (uiState.section == MainSection.CHAT) uiState.activeChat?.storedSessionId
@@ -5255,6 +5281,11 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         val cards = com.nousresearch.hermesmobile.data.ApprovalCards.resolve(uiState.approvalCards, requestId, choice, System.currentTimeMillis())
         uiState = uiState.copy(approvalCards = cards)
         uiState.activeChat?.let { approvalStore.save(it.profile, it.storedSessionId, cards) }
+        // A wire answer is unconfirmed until Hermes takes it: remember where the card was saved (unconfirmedWireAnswer).
+        if (!com.nousresearch.hermesmobile.data.GatewayApprovals.isGateway(request)) uiState.activeChat?.let {
+            wireAnswerStores[requestId] = it.profile to it.storedSessionId
+            while (wireAnswerStores.size > 50) wireAnswerStores.remove(wireAnswerStores.keys.first())
+        }
         // Answered on the card: its notice goes now, not only when approval_resolved arrives.
         clearApprovalNotices(openNoticeSession())
     }
@@ -5426,6 +5457,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
                 "approval.settled" -> payload.optString("prompt_id").takeIf { it.isNotBlank() }?.let { id ->
                     settleWireApproval(id, payload.optString("session_id"))
                 }
+                com.nousresearch.hermesmobile.data.CanonicalWire.ANSWER_UNCONFIRMED -> unconfirmedWireAnswer(payload)
                 "session.info" -> {
                     applyUsageEvent(payload)
                     val chat = uiState.activeChat ?: return@launch
