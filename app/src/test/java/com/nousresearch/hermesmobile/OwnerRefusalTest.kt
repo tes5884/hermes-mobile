@@ -136,7 +136,8 @@ class OwnerRefusalTest {
         assertTrue(body("fun cancelInteraction(").contains("answerGatewayApproval(interaction, \"deny\")"))
         assertTrue(body("private fun answerGatewayApproval(").contains("\"approval.answer\""))
         assertTrue(body("private suspend fun pollGatewayApprovals()").contains("\"approval.pending\""))
-        assertTrue(body("override fun onServerRequest(request: ServerInteraction) {").contains("\"approval\" -> routeApproval(request)"))
+        // A wire approval is still routed like any other, after it drops its plugin twin (t_72896471: one card per approval).
+        assertTrue(body("override fun onServerRequest(request: ServerInteraction) {").contains("\"approval\" -> if (adoptWireApproval(request)) routeApproval(request)"))
         assertTrue(body("private fun applyGatewayApprovals(").contains("forEach(::routeApproval)"))
     }
 }
