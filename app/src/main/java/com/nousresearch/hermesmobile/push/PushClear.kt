@@ -38,8 +38,10 @@ object PushClear {
      * Pure rule. A notice belongs to [session] on [connection] when its own extras say so; a notice posted before
      * the extras existed is looked up in [stored] (the push inbox: event id → session, connection). A notice with no
      * known connection matches on the session alone. Summaries are never matched directly: only re-counted.
+     * With [only], just notices of those types go, [KEEP] included ([clearApprovals]); without it, every type but [KEEP].
      */
-    fun plan(shown: List<Shown>, stored: Map<String, Stored>, session: String, connection: String): Plan {
+    fun plan(shown: List<Shown>, stored: Map<String, Stored>, session: String, connection: String,
+             only: Set<String>? = null): Plan {
         if (session.isBlank()) return Plan(emptyList(), emptyList())
         // A notice without extras takes its chat, bot, server and type from the inbox (also used for the recount).
         val known = shown.map { n ->
@@ -47,7 +49,7 @@ object PushClear {
             if (s == null) n else n.copy(session = s.session, connection = s.connection, profile = s.profile, type = s.type)
         }
         val hits = known.filter { n ->
-            !n.summary && n.type !in KEEP && n.session == session &&
+            !n.summary && (if (only != null) n.type in only else n.type !in KEEP) && n.session == session &&
                 (n.connection.isBlank() || connection.isBlank() || n.connection == connection)
         }
         if (hits.isEmpty()) return Plan(emptyList(), emptyList())
@@ -61,8 +63,15 @@ object PushClear {
         return Plan(hits.map { it.tag }, groups)
     }
 
-    /** Clears [session]'s notices on [connection]. Binder and disk work: call off the main thread. */
-    fun clear(context: Context, session: String, connection: String) {
+    /**
+     * The approval notices of [session] on [connection] (t_72896471, Tzvi 2026-11-29): its card is on screen in that
+     * chat with the app in front, or it was just answered there. Unlike [clear] on open, this waits until the card is
+     * really there to act on (the [KEEP] reason). Binder and disk work: call off the main thread.
+     */
+    fun clearApprovals(context: Context, session: String, connection: String) = clear(context, session, connection, KEEP)
+
+    /** Clears [session]'s notices on [connection] (only the [only] types when given). Binder and disk work: off the main thread. */
+    fun clear(context: Context, session: String, connection: String, only: Set<String>? = null) {
         if (session.isBlank()) return
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val active = runCatching { nm.activeNotifications }.getOrNull() ?: return
@@ -77,7 +86,7 @@ object PushClear {
             e.optString("event_id") to Stored(e.optString("session_id"), e.optString("connection"),
                 e.optString("profile"), e.optString("event_type"))
         }
-        val plan = plan(shown, stored, session, connection)
+        val plan = plan(shown, stored, session, connection, only)
         plan.cancel.forEach { nm.cancel(it, 0) }
         plan.groups.forEach { g ->
             if (g.left == 0) g.summaryTag?.let { nm.cancel(it, 0) }

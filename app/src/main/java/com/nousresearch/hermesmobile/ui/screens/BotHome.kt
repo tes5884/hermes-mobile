@@ -277,6 +277,10 @@ private fun BotTile(
                     AvatarWithDot(bot.profile, avatar, 52, if (offline == null) status else null)
                     Spacer(Modifier.height(8.dp))
                     Text(bot.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // The role's title only ("Chief of Staff"): a tile is too narrow for the whole line.
+                    val roleTitle = BotHome.roleTitle(bot.profile)
+                    if (roleTitle.isNotBlank()) Text(roleTitle, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(2.dp))
                     TileStatus(status, offline)
                 }
@@ -287,7 +291,7 @@ private fun BotTile(
     }
 }
 
-/** A tile's status: up to two short centred lines, no role or time (the list keeps those). */
+/** A tile's status: up to two short centred lines, no time (the list keeps it); the role's title sits above it. */
 @Composable
 private fun TileStatus(status: BotHome.Status?, offlineLabel: String?) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
@@ -494,18 +498,16 @@ private fun AvatarWithDot(profile: HermesProfile, avatar: String?, size: Int, st
     }
 }
 
+/** Name, then the bot's role on its own line under it (one line, ellipsized, secondary; Tzvi 2026-11-29). */
 @Composable
 private fun NameAndRole(bot: RoutedBot, big: Boolean) {
-    Row(verticalAlignment = Alignment.Bottom) {
-        Text(
-            bot.label, style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
-        )
-        val role = BotHome.role(bot.profile)
-        if (role.isNotBlank()) {
-            Spacer(Modifier.width(8.dp))
-            Text(role, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+    Text(
+        bot.label, style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+    )
+    val role = BotHome.role(bot.profile)
+    if (role.isNotBlank()) {
+        Text(role, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

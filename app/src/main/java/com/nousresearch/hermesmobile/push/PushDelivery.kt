@@ -395,13 +395,25 @@ class PushSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
     }
 }
 
-/** Which chat is on screen, so a turn notice for it is not posted while the user reads that very answer. */
+/**
+ * Which chat is on screen, so no notice for it is posted while the user reads that very chat: a finished turn's answer
+ * is in front of him, and an approval's card is there to tap (t_72896471, Tzvi 2026-11-29: the heads-up beside the card
+ * felt doubled). The event is still acknowledged ([PushDelivery.handle]), so the server stops retrying.
+ */
 object AppPresence {
+    /** A Hermes screen is started: false in the background and with the screen off (onStop). */
     @Volatile var foreground: Boolean = false
     @Volatile var openSessionId: String? = null
     /** The chat a live voice call is talking to (stored and runtime ids): its answers are being spoken, screen on or off. */
     @Volatile var callSessions: Set<String> = emptySet()
-    fun isShowing(sessionId: String): Boolean = (foreground && openSessionId == sessionId) || sessionId in callSessions
+    fun isShowing(sessionId: String): Boolean = onScreen(foreground, openSessionId, callSessions, sessionId)
+
+    /**
+     * Pure rule: [session] is being watched when the app is in front with that very chat open, or a call talks to it.
+     * Another chat or screen open, the app in the background or the screen off: it is not, and the notice shows.
+     */
+    fun onScreen(foreground: Boolean, open: String?, calls: Set<String>, session: String): Boolean =
+        session.isNotBlank() && ((foreground && open == session) || session in calls)
 }
 
 /** No-agent cron deliveries arrive as "Hermes reminder" with a "Cronjob Response: <job> (job_id: …)" header line. */

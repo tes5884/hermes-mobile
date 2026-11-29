@@ -748,7 +748,7 @@ private fun BotChatTopBar(bot: BotChatHeader, running: Boolean, listening: Boole
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    val role = com.nousresearch.hermesmobile.data.BotHome.role(bot.profile)
+                    val role = com.nousresearch.hermesmobile.data.BotHome.roleTitle(bot.profile)
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(bot.profile.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))

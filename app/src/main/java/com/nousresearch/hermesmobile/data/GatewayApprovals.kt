@@ -22,6 +22,18 @@ object GatewayApprovals {
     const val PROFILE = "gateway_profile"
 
     fun isGateway(requestId: String): Boolean = requestId.startsWith(PREFIX)
+
+    /**
+     * On the gateway-served wire the app is a canonical viewer, so the same approval also arrives on the chat socket as
+     * `approval.request` whose `prompt_id` IS the gateway's request id (`gateway/session_pending_controls.py`). Two cards
+     * for one approval was the doubling Tzvi saw (t_72896471: answered Always on one, then Approve on its twin 3 s later →
+     * already_resolved). The wire's card is the one kept: it offers Always and is answered on the socket.
+     */
+    fun twinOf(wireRequestId: String): String = PREFIX + wireRequestId
+
+    /** Listed gateway approvals whose twin the wire has not delivered or settled ([wireIds]: the wire's request ids). */
+    fun notOnWire(listed: List<ServerInteraction>, wireIds: Set<String>): List<ServerInteraction> =
+        listed.filter { it.requestId.removePrefix(PREFIX) !in wireIds }
     fun isGateway(request: ServerInteraction): Boolean = isGateway(request.requestId) && request.params.optString(TOKEN).isNotBlank()
     fun token(request: ServerInteraction): String = request.params.optString(TOKEN)
     fun session(request: ServerInteraction): String = request.params.optString("session_id")

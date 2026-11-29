@@ -92,12 +92,22 @@ object BotHome {
         idle = statuses.count { it.kind == Kind.IDLE }
     )
 
-    /** The bot's role for the row: the description's first line (after a "Name|" prefix), trimmed to a few words. */
+    /**
+     * The bot's role, shown under its name so Tzvi remembers who does what (2026-11-29): the profile's `description`
+     * (`profile.yaml`, on `profiles.list`), first line, after a "Name|" or "Name · " prefix. Whole, as one ellipsized
+     * line in the UI ("Chief of Staff: agenda, delegation, approvals"); empty when there is none.
+     */
     fun role(profile: HermesProfile): String {
-        val desc = profile.description.substringAfter('|', profile.description).lineSequence().firstOrNull().orEmpty().trim()
-        val short = desc.split(Regex("""[.;,(—–-]\s""")).first().trim()
-        return if (short.length > 28) short.take(27).trimEnd() + "…" else short
+        var desc = profile.description.substringAfter('|', profile.description).lineSequence().firstOrNull().orEmpty().trim()
+        for (prefix in listOf(profile.label, profile.displayName, profile.name).filter { it.isNotBlank() }.distinct()) {
+            val dot = "$prefix · "
+            if (desc.startsWith(dot, ignoreCase = true)) { desc = desc.substring(dot.length).trim(); break }
+        }
+        return desc
     }
+
+    /** The role's title alone ("Chief of Staff"), for tight places: a tile, the chat header. */
+    fun roleTitle(profile: HermesProfile): String = role(profile).substringBefore(':').trim()
 
     /** Right-hand time: clock today, weekday this week, else a short date. [epochSec] 0 = nothing. */
     fun timeLabel(epochSec: Long, nowMs: Long = System.currentTimeMillis(), use24h: Boolean = false): String {

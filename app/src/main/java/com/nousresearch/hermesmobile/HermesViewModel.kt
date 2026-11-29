@@ -484,6 +484,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         val becameAvailable = foreground && online && (!appForeground || !networkOnline || networkChanged)
         appForeground = foreground
         networkOnline = online
+        // Back on screen with a card waiting in the open chat: its approval notice is redundant now.
+        if (screen) clearNoticesOfShownCards()
         environmentJob?.cancel()
         // Going to the background suspends the socket: the queue is handed off first, for a few seconds at most.
         val handoff = if (!foreground) handOffQueue() ?: queueHandoffJob?.takeIf { it.isActive } else null
@@ -996,7 +998,9 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
             gatewayApprovalsAnswered -= id
         }
         val known = shown.map { it.requestId }.toSet()
-        listed.filter { it.requestId !in known && it.requestId !in gatewayApprovalsAnswered }.forEach(::routeApproval)
+        // A twin the chat socket already delivered or settled is not shown again (t_72896471).
+        com.nousresearch.hermesmobile.data.GatewayApprovals.notOnWire(listed, wireApprovalIds())
+            .filter { it.requestId !in known && it.requestId !in gatewayApprovalsAnswered }.forEach(::routeApproval)
     }
 
     /** The answer to a gateway approval goes back through the plugin with its token, never on the chat socket. */
@@ -5051,6 +5055,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
             answerGatewayApproval(interaction, if (answer == "once") "once" else "deny")
         } else repository?.gateway?.respond(interaction.requestId, JSONObject().put("choice", answer))
         completeInteraction(interaction.requestId)
+        clearApprovalNotices(interaction.params.optString("session_id"))
     }
 
     fun answerInteraction(value: String) {
@@ -5104,6 +5109,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         if (!known && card.state == com.nousresearch.hermesmobile.data.ApprovalCards.State.PENDING) {
             voiceEngine?.let { engine -> uiState.voiceCall?.label?.let { engine.loop.onApprovalWaiting(it) } }
         }
+        // The card is there to tap: a notice for this chat's approval would only double it (t_72896471).
+        clearNoticesOfShownCards()
     }
 
     /**
@@ -5138,6 +5145,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
             uiState = uiState.copy(approvalCards = (stored + keepPending).sortedBy { it.createdAtMs })
             moves.toCards.forEach(::showInlineApproval)
             moves.toDialog.forEach(::enqueueInteraction)
+            // A chat opened with a card already waiting in it: that chat's approval notices go (t_72896471).
+            clearNoticesOfShownCards()
             // What is on screen changed: ask at once for approvals waiting in a turn the gateway owns.
             gatewayApprovalsPoke.trySend(Unit)
         } finally {
@@ -5180,6 +5189,61 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         }
     }
 
+    // ---- One card per approval, and no notice beside it (t_72896471) ---------------------------------------------
+    /** Approvals the gateway-served wire settled (answered anywhere, timed out): their plugin twin is never shown. */
+    private val wireSettledApprovals = LinkedHashSet<String>()
+
+    /** The wire's own approval ids this phone knows: cards (answered ones too), held, the dialog and its queue, settled. */
+    private fun wireApprovalIds(): Set<String> =
+        (uiState.approvalCards.map { it.requestId } + approvalRouter.requests.map { it.requestId } +
+            listOfNotNull(uiState.interaction).map { it.requestId } + uiState.interactionQueue.map { it.requestId })
+            .filterNot { com.nousresearch.hermesmobile.data.GatewayApprovals.isGateway(it) }.toSet() + wireSettledApprovals
+
+    /**
+     * An approval from the chat socket. Its plugin twin (`gw:` + the same id) leaves the card or dialog: the wire's card
+     * offers Always and is answered on the socket. False when the twin was already answered on this phone: nothing to show.
+     */
+    private fun adoptWireApproval(request: ServerInteraction): Boolean {
+        if (com.nousresearch.hermesmobile.data.GatewayApprovals.isGateway(request.requestId)) return true
+        val twin = com.nousresearch.hermesmobile.data.GatewayApprovals.twinOf(request.requestId)
+        if (twin in gatewayApprovalsAnswered) return false
+        completeInteraction(twin)
+        withdrawInlineApproval(twin)
+        return true
+    }
+
+    /** The wire says [id] is settled: a card or dialog still waiting for it (or its twin) goes, and so does its notice. */
+    private fun settleWireApproval(id: String, session: String) {
+        wireSettledApprovals += id
+        while (wireSettledApprovals.size > 200) wireSettledApprovals.remove(wireSettledApprovals.first())
+        val twin = com.nousresearch.hermesmobile.data.GatewayApprovals.twinOf(id)
+        listOf(id, twin).forEach { completeInteraction(it); withdrawInlineApproval(it) }
+        clearApprovalNotices(session)
+    }
+
+    /** The key a notice of the chat on screen carries (as [HermesMobileApp] sets [com.nousresearch.hermesmobile.push.AppPresence]). */
+    private fun openNoticeSession(): String? =
+        if (uiState.section == MainSection.CHAT) uiState.activeChat?.storedSessionId
+        else if (uiState.section == MainSection.BOTS) uiState.activeGroup?.room?.roomId?.let { "room:$it" } else null
+
+    /**
+     * Takes [session]'s approval notices out of the shade: its card is on screen with the app in front, or it was answered
+     * or settled. The server's `approval_resolved` withdraws them too; this is at once and covers a suppressed resend.
+     */
+    private fun clearApprovalNotices(session: String?) {
+        val sid = session?.takeIf { it.isNotBlank() } ?: return
+        val connection = uiState.activeConnectionId.orEmpty()
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) { runCatching { com.nousresearch.hermesmobile.push.PushClear.clearApprovals(app, sid, connection) } }
+    }
+
+    /** A waiting card is in the chat on screen and the screen is on: that chat's approval notices are redundant. */
+    private fun clearNoticesOfShownCards() {
+        if (!screenForeground || chatViewOf(uiState, connectionEpoch).surface == null) return
+        if (uiState.approvalCards.none { it.state == com.nousresearch.hermesmobile.data.ApprovalCards.State.PENDING }) return
+        clearApprovalNotices(openNoticeSession())
+    }
+
     fun answerInlineApproval(requestId: String, choice: String) {
         if (choice !in setOf("once", "always", "deny")) return
         // "Always" only where Hermes offered it on this request; "once" not on a Deny-only one.
@@ -5191,6 +5255,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         val cards = com.nousresearch.hermesmobile.data.ApprovalCards.resolve(uiState.approvalCards, requestId, choice, System.currentTimeMillis())
         uiState = uiState.copy(approvalCards = cards)
         uiState.activeChat?.let { approvalStore.save(it.profile, it.storedSessionId, cards) }
+        // Answered on the card: its notice goes now, not only when approval_resolved arrives.
+        clearApprovalNotices(openNoticeSession())
     }
 
     private fun withdrawInlineApproval(requestId: String) {
@@ -5307,7 +5373,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
     override fun onServerRequest(request: ServerInteraction) {
         viewModelScope.launch(Dispatchers.Main.immediate) {
             when (request.method) {
-                "approval" -> routeApproval(request)
+                "approval" -> if (adoptWireApproval(request)) routeApproval(request)
                 "clarify", "sudo", "secret", "vault.code", "vault.unlock_prompt", "vault.save_login" ->
                     enqueueInteraction(request)
                 else ->
@@ -5355,6 +5421,10 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
                         completeInteraction(id)
                         withdrawInlineApproval(id)
                     }
+                }
+                // Gateway-served wire: an approval answered anywhere (here, Desktop, its plugin twin, a timeout).
+                "approval.settled" -> payload.optString("prompt_id").takeIf { it.isNotBlank() }?.let { id ->
+                    settleWireApproval(id, payload.optString("session_id"))
                 }
                 "session.info" -> {
                     applyUsageEvent(payload)

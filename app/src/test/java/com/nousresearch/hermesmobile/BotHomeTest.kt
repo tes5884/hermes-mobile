@@ -9,7 +9,9 @@ import com.nousresearch.hermesmobile.ui.screens.botSection
 import com.nousresearch.hermesmobile.data.ActiveChat
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
 
@@ -78,10 +80,28 @@ class BotHomeTest {
         assertEquals(BotHome.Summary(2, 1, 2), s)
     }
 
-    @Test fun roleIsShortFirstPhrase() {
-        assertEquals("Chief of staff", BotHome.role(HermesProfile(name = "ezra", description = "Chief of staff. Routes work to the team.")))
+    @Test fun roleIsTheWholeFirstLineOfTheDescription() {
+        // Under the name, one ellipsized line (Tzvi 2026-11-29): no longer cut at the first comma or 28 chars.
+        assertEquals("Chief of Staff: agenda, delegation, approvals",
+            BotHome.role(HermesProfile(name = "ezra", description = "Chief of Staff: agenda, delegation, approvals")))
+        assertEquals("Chief of staff. Routes work to the team.", BotHome.role(HermesProfile(name = "ezra", description = "Chief of staff. Routes work to the team.\nMore")))
         assertEquals("Finance", BotHome.role(HermesProfile(name = "p", description = "Penny|Finance")))
+        // A "Name · " prefix repeats the name just above it: dropped.
+        assertEquals("TEQbytes CFO: cash, billing, margins, A/R",
+            BotHome.role(HermesProfile(name = "penny", botTitle = "Penny", description = "Penny · TEQbytes CFO: cash, billing, margins, A/R")))
         assertEquals("", BotHome.role(HermesProfile(name = "p")))
+        // Tiles and the chat header take the title alone.
+        assertEquals("TEQbytes CFO", BotHome.roleTitle(HermesProfile(name = "penny", description = "TEQbytes CFO: cash, billing, margins, A/R")))
+        assertEquals("Test bot on the Codex (ChatGPT) subscription", BotHome.roleTitle(HermesProfile(name = "c", description = "Test bot on the Codex (ChatGPT) subscription")))
+        assertEquals("", BotHome.roleTitle(HermesProfile(name = "p")))
+    }
+
+    @Test fun roleSitsUnderTheNameInTheList() {
+        val ui = java.io.File("src/main/java/com/nousresearch/hermesmobile/ui/screens/BotHome.kt").readText()
+        val body = ui.substringAfter("private fun NameAndRole(").substringBefore("\n}\n")
+        assertFalse("the role is its own line under the name, not beside it", body.contains("Row("))
+        assertTrue(Regex("""Text\(role, style = MaterialTheme\.typography\.bodyMedium, color = MaterialTheme\.colorScheme\.onSurfaceVariant, maxLines = 1, overflow = TextOverflow\.Ellipsis\)""").containsMatchIn(body))
+        assertTrue("tiles show the title", ui.contains("BotHome.roleTitle(bot.profile)"))
     }
 
     @Test fun timeLabels() {
