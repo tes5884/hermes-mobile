@@ -302,6 +302,14 @@ data class VoiceCallUi(
     val notice: String? = null
 )
 
+/**
+ * Tzvi, 12-04: the screen must not sleep during a call. Kept on while a call (chained or GPT-Live; both drive the
+ * same [VoiceCallUi]) is placed, ringing or connected; off once it has ended or failed, when the call state goes null.
+ */
+object CallScreenAwake {
+    fun keepOn(call: VoiceCallUi?): Boolean = call != null && call.phase != VoiceCallLoop.Phase.ENDED
+}
+
 object CallRoutes {
     /** First pick when the call starts or a headset (dis)connects: a Bluetooth headset, else a wired one, else the speaker. */
     fun preferred(available: List<CallRouteKind>): CallRouteKind? = listOf(

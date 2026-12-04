@@ -32,6 +32,9 @@ import com.nousresearch.hermesmobile.ui.theme.hermes
 fun HermesMobileApp(vm: HermesViewModel = viewModel()) {
     HermesTheme {
         val s = vm.uiState
+        // Keep the screen awake for the whole call, both call modes, wherever the user is in the app; dropped on
+        // hang-up or failure (voiceCall goes null) and when the app's UI goes away (Tzvi, 12-04).
+        com.nousresearch.hermesmobile.features.KeepScreenOnWhile(com.nousresearch.hermesmobile.data.CallScreenAwake.keepOn(s.voiceCall))
         val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val openDrawer: () -> Unit = { scope.launch { drawerState.open() } }
