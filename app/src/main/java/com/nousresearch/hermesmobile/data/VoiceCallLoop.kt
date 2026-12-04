@@ -10,7 +10,7 @@ package com.nousresearch.hermesmobile.data
  *  - an approval request is announced ("Ezra needs your OK, check the screen") and answered by tap only.
  * The audio side (mic, player, network) lives in the engine, which implements [Effects] and feeds events back.
  */
-class VoiceCallLoop(private val fx: Effects, private val now: () -> Long = System::currentTimeMillis) {
+class VoiceCallLoop(private val fx: Effects, private val now: () -> Long = System::currentTimeMillis) : CallTurns {
     interface Effects {
         /** Listen (a fresh barge detector) / stop listening. */
         fun armMic()
@@ -31,7 +31,11 @@ class VoiceCallLoop(private val fx: Effects, private val now: () -> Long = Syste
 
     enum class Phase { LISTENING, CAPTURING, TRANSCRIBING, THINKING, SPEAKING, HOLD, ENDED }
     enum class Notice { DIDNT_CATCH, TRANSCRIBE_FAILED }
-    enum class EndReason { HUNG_UP, STOP_WORD, AUDIO_LOST, CHAT_CLOSED, FAILED }
+    /**
+     * Why a call ended. LIVE_UNAVAILABLE: a GPT-Live call could not start (no key, vendor refused, no connection): the
+     * ViewModel starts the chained call instead. LIVE_DROPPED: a live call that was up lost its connection.
+     */
+    enum class EndReason { HUNG_UP, STOP_WORD, AUDIO_LOST, CHAT_CLOSED, FAILED, LIVE_UNAVAILABLE, LIVE_DROPPED }
 
     companion object {
         /** How long a spoken interjection waits for the interrupted turn to settle before it is sent anyway. */
@@ -146,7 +150,7 @@ class VoiceCallLoop(private val fx: Effects, private val now: () -> Long = Syste
     }
 
     /** The bot's turn started in this chat (ours, or one queued/started elsewhere: it is read out too). */
-    fun onTurnStarted() {
+    override fun onTurnStarted() {
         if (!live) return
         val wasRunning = turnRunning
         turnRunning = true
@@ -154,13 +158,13 @@ class VoiceCallLoop(private val fx: Effects, private val now: () -> Long = Syste
         if (phase == Phase.LISTENING) go(Phase.THINKING)
     }
 
-    fun onTurnDelta(text: String) {
+    override fun onTurnDelta(text: String) {
         if (!live || dropReply || pendingText != null) return
         sentences.feed(text).forEach(::say)
     }
 
     /** The turn finished (or was stopped). A waiting interjection is sent now. */
-    fun onTurnEnded() {
+    override fun onTurnEnded() {
         if (!live) return
         turnRunning = false
         if (!dropReply && pendingText == null) sentences.flush().forEach(::say)
@@ -194,7 +198,7 @@ class VoiceCallLoop(private val fx: Effects, private val now: () -> Long = Syste
      * An approval waits in this chat: the card is on the call screen; the voice points at it. Never approvable by
      * voice. While the call is on hold (a phone call) it is said once the call resumes.
      */
-    fun onApprovalWaiting(botName: String) {
+    override fun onApprovalWaiting(botName: String) {
         if (!live) return
         if (phase == Phase.HOLD) { unannounced = botName; return }
         say(VoiceSpeech.approvalLine(botName))
@@ -233,6 +237,9 @@ class VoiceCallLoop(private val fx: Effects, private val now: () -> Long = Syste
             if (phase == Phase.CAPTURING) resume()
         } else if (phase != Phase.HOLD && phase != Phase.TRANSCRIBING) fx.armMic()
     }
+
+    /** The spoken turn did not go out: back to listening (the failure shows in the chat). */
+    override fun onVoiceSubmitFailed() = onTurnEnded()
 
     fun hangUp() = end(EndReason.HUNG_UP)
 

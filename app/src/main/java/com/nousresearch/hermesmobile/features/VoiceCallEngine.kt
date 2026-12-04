@@ -2,25 +2,21 @@ package com.nousresearch.hermesmobile.features
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioDeviceCallback
-import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import com.nousresearch.hermesmobile.data.BargeDetector
 import com.nousresearch.hermesmobile.data.BargePhase
+import com.nousresearch.hermesmobile.data.CallEngine
 import com.nousresearch.hermesmobile.data.CallMic
 import com.nousresearch.hermesmobile.data.CallRouteKind
-import com.nousresearch.hermesmobile.data.CallRoutes
+import com.nousresearch.hermesmobile.data.CallTurns
 import com.nousresearch.hermesmobile.data.HermesHttpException
 import com.nousresearch.hermesmobile.data.HermesRestClient
 import com.nousresearch.hermesmobile.data.MicCapture
@@ -61,7 +57,7 @@ class VoiceCallEngine(
     private val profile: String,
     private val botLabel: String,
     private val host: Host
-) : VoiceCallLoop.Effects {
+) : VoiceCallLoop.Effects, CallEngine {
     interface Host {
         fun submitVoiceTurn(text: String, interrupted: Boolean)
         fun interruptVoiceTurn()
@@ -70,24 +66,27 @@ class VoiceCallEngine(
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val am = context.getSystemService(AudioManager::class.java)
     val loop = VoiceCallLoop(this)
+    override val turns: CallTurns get() = loop
     private val lease = "mobile-call:${UUID.randomUUID()}"
     private var ui = VoiceCallUi(profile = profile, label = botLabel)
     private var tickJob: Job? = null
     @Volatile private var running = false
 
-    private val voiceAttributes: AudioAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    /** Focus and routing, shared with the GPT-Live engine. */
+    private val audio = CallAudio(context, object : CallAudio.Listener {
+        override fun onFocusLost(permanent: Boolean) { loop.onAudioFocusLost(permanent); if (!permanent) publish() }
+        override fun onFocusGained() { loop.onAudioFocusGained(); publish() }
+        override fun onRoutesChanged() { if (running) publish() }
+    })
+    private val voiceAttributes: AudioAttributes get() = audio.voiceAttributes
 
     // ---------------------------------------------------------------- lifecycle
 
     /** Starts the call. Returns false (nothing started) when the audio can't be had (e.g. a phone call is on). */
     fun start(turnRunning: Boolean): Boolean {
-        if (!requestFocus()) return false
+        if (!audio.start()) return false
         running = true
-        router.start()
         tickJob = scope.launch { while (isActive && running) { delay(250); loop.onTick() } }
         scope.launch(Dispatchers.IO) { runCatching { leaseOn("stt", true); leaseOn("tts", true) } }
         loop.start(turnRunning)
@@ -95,10 +94,10 @@ class VoiceCallEngine(
         return true
     }
 
-    fun hangUp() = loop.hangUp()
-    fun chatClosed() = loop.chatClosed()
-    fun setMuted(muted: Boolean) { loop.setMuted(muted); publish() }
-    fun selectRoute(kind: CallRouteKind) { router.select(kind); publish() }
+    override fun hangUp() = loop.hangUp()
+    override fun chatClosed() = loop.chatClosed()
+    override fun setMuted(muted: Boolean) { loop.setMuted(muted); publish() }
+    override fun selectRoute(kind: CallRouteKind) { audio.select(kind); publish() }
 
     private fun shutdown() {
         if (!running) return
@@ -106,8 +105,7 @@ class VoiceCallEngine(
         tickJob?.cancel()
         speaker.stop()
         mic.pause()
-        router.end()
-        focusRequest?.let { am.abandonAudioFocusRequest(it) }
+        audio.end()
         scope.launch(NonCancellable + Dispatchers.IO) {
             withTimeoutOrNull(10_000) { runCatching { leaseOn("stt", false) }; runCatching { leaseOn("tts", false) } }
         }
@@ -119,7 +117,7 @@ class VoiceCallEngine(
     }
 
     private fun publish(notice: String? = ui.notice) {
-        ui = ui.copy(phase = loop.phase, muted = loop.muted, route = router.current, routes = router.kinds, notice = notice)
+        ui = ui.copy(phase = loop.phase, muted = loop.muted, route = audio.current, routes = audio.kinds, notice = notice)
         host.voiceCallChanged(ui)
     }
 
@@ -153,113 +151,6 @@ class VoiceCallEngine(
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { android.util.Log.w("HermesCall", "transcribe failed: ${e.message}"); null }
             loop.onTranscript(token, text)
-        }
-    }
-
-    // ---------------------------------------------------------------- audio focus
-
-    private var focusRequest: AudioFocusRequest? = null
-
-    private fun requestFocus(): Boolean {
-        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(voiceAttributes)
-            .setAcceptsDelayedFocusGain(false)
-            .setOnAudioFocusChangeListener({ change ->
-                when (change) {
-                    AudioManager.AUDIOFOCUS_LOSS -> loop.onAudioFocusLost(permanent = true)
-                    // A phone call ringing or another call app: hold, resume when it gives the audio back.
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> { loop.onAudioFocusLost(permanent = false); publish() }
-                    // A notification sound: keep talking.
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> Unit
-                    AudioManager.AUDIOFOCUS_GAIN -> { router.reapply(); loop.onAudioFocusGained(); publish() }
-                }
-            }, main)
-            .build()
-        focusRequest = request
-        return am.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-    }
-
-    // ---------------------------------------------------------------- routing
-
-    private val router = Router()
-
-    private inner class Router {
-        private var previousMode = AudioManager.MODE_NORMAL
-        var current: CallRouteKind? = null
-            private set
-        var kinds: List<CallRouteKind> = emptyList()
-            private set
-        private val callback = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refresh()
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refresh()
-        }
-
-        fun start() {
-            previousMode = am.mode
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            kinds = available()
-            CallRoutes.preferred(kinds)?.let { select(it) }
-            am.registerAudioDeviceCallback(callback, main)
-        }
-
-        /** After a phone call the system put the mode back: take the call audio again. */
-        fun reapply() {
-            if (!running) return
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            current?.let { select(it) }
-        }
-
-        private fun refresh() {
-            if (!running) return
-            val before = kinds
-            kinds = available()
-            val next = CallRoutes.next(current, before, kinds)
-            if (next != null && next != current) select(next)
-            publish()
-        }
-
-        private fun kindOf(type: Int): CallRouteKind? = when (type) {
-            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> CallRouteKind.EARPIECE
-            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> CallRouteKind.SPEAKER
-            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> CallRouteKind.WIRED
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> CallRouteKind.BLUETOOTH
-            else -> if (Build.VERSION.SDK_INT >= 31 && (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
-                    type == AudioDeviceInfo.TYPE_HEARING_AID)) CallRouteKind.BLUETOOTH else null
-        }
-
-        private fun available(): List<CallRouteKind> {
-            val found = if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices.mapNotNull { kindOf(it.type) }
-            else listOf(CallRouteKind.EARPIECE, CallRouteKind.SPEAKER) +
-                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).mapNotNull { kindOf(it.type) }
-            return CallRouteKind.entries.filter { it in found }
-        }
-
-        @Suppress("DEPRECATION")
-        fun select(kind: CallRouteKind) {
-            if (Build.VERSION.SDK_INT >= 31) {
-                val device = am.availableCommunicationDevices.firstOrNull { kindOf(it.type) == kind } ?: return
-                if (am.setCommunicationDevice(device)) current = kind
-            } else {
-                if (kind == CallRouteKind.BLUETOOTH) {
-                    am.isSpeakerphoneOn = false
-                    am.startBluetoothSco(); am.isBluetoothScoOn = true
-                } else {
-                    if (am.isBluetoothScoOn) { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
-                    am.isSpeakerphoneOn = kind == CallRouteKind.SPEAKER
-                }
-                current = kind
-            }
-        }
-
-        @Suppress("DEPRECATION")
-        fun end() {
-            runCatching { am.unregisterAudioDeviceCallback(callback) }
-            if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
-            else {
-                if (am.isBluetoothScoOn) { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
-                am.isSpeakerphoneOn = false
-            }
-            am.mode = previousMode
         }
     }
 
