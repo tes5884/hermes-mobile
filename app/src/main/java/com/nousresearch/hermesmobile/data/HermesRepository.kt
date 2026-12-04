@@ -99,13 +99,17 @@ class HermesRepository(
         confirmDeep: Boolean = false,
         queued: Boolean = false,
         voiceTurn: Boolean = false,
-        interrupted: Boolean = false
+        interrupted: Boolean = false,
+        voiceContext: String? = null
     ): PromptSubmitResult {
         val params = JSONObject()
             .put("session_id", runtimeId)
             .put("profile", profile)
             .put("text", text)
-            .put("surface", "mobile")
+            // A GPT-Live delegation: the spoken exchange rides as model input only (the stored row stays `text`); the
+            // gateway accepts voice_context only with surface voice-live.
+            .put("surface", if (voiceContext != null) "voice-live" else "mobile")
+        if (voiceContext != null) params.put("voice_context", voiceContext.take(VoiceLive.VOICE_CONTEXT_LIMIT))
         if (queued) params.put("queued", true)
         // A live call's turn: the transcript of what was said (Hermes routes it to auxiliary.voice_chat), and after a
         // barge-in the note that the spoken reply was cut off (both are prompt.submit fields the gateway reads).

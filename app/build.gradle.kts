@@ -13,8 +13,10 @@ android {
         applicationId = providers.gradleProperty("hermes.applicationId").orElse("io.github.adrianlaborda.hermesmobile").get()
         minSdk = 26
         targetSdk = 36
-        versionCode = 100
-        versionName = "0.4.0-beta.24"
+        versionCode = 101
+        versionName = "0.4.0-beta.25"
+        // Phones only: WebRTC's native library is ~12 MB per ABI, and no x86 phone runs this app.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
 
         // Where the app looks for its own updates (GitHub releases); forks set theirs, or "" to turn it off.
         buildConfigField("String", "UPDATE_REPO", "\"${providers.gradleProperty("hermes.updateRepo").orElse("adrianlaborda/hermes-mobile").get()}\"")
@@ -87,6 +89,9 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.12.0")
 
     implementation("com.squareup.okhttp3:okhttp:5.5.0")
+
+    // GPT-Live calls: WebRTC (Google's libwebrtc, packaged by Stream; Apache-2.0).
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 
     implementation("org.commonmark:commonmark:0.30.0")
     implementation("org.commonmark:commonmark-ext-gfm-tables:0.30.0")

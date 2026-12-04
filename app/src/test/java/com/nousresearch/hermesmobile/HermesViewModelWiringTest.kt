@@ -121,8 +121,35 @@ class HermesViewModelWiringTest {
         assertTrue(body("fun onEnvironmentChanged(").contains("screen || voiceEngine != null"))
         assertTrue(body("private fun submitVoiceTurn(").contains("voiceTurn = true"))
         // Nothing but the call screen's tap answers an approval: the call code never calls the approval answer.
-        val call = source.substring(source.indexOf("live voice call (chained loop + barge-in)"), source.indexOf("    fun stopTurn() {"))
+        val call = source.substring(source.indexOf("live voice call (GPT-Live, or chained + barge-in)"), source.indexOf("    fun stopTurn() {"))
         assertFalse(call.contains("answerInlineApproval"))
         assertFalse(call.contains("respondApproval"))
+    }
+
+    /**
+     * GPT-Live (t_d514f3da): the server's status picks the engine, a live call that can't start goes on as a chained
+     * one, and a delegation is a voice-live turn carrying the spoken exchange (memory only, never on disk).
+     */
+    @Test fun aCallUsesGptLiveOnlyWhenTheServerSaysSoAndFallsBackToChained() {
+        val start = body("fun startCall()")
+        assertTrue(start.contains("\"/api/audio/voice-live/status\""))
+        assertTrue(start.contains("placeCall(live = com.nousresearch.hermesmobile.data.VoiceLive.useLive(status))"))
+        assertTrue(start.contains("if (e is TimeoutCancellationException) null else throw e"))
+        val ended = body("private fun voiceCallEnded(")
+        assertTrue(ended.contains("EndReason.LIVE_UNAVAILABLE"))
+        assertTrue(ended.contains("placeCall(live = false, fallback = true)"))
+        val submit = body("private fun submitVoiceTurn(")
+        assertTrue(submit.contains("enqueueSend(chat, text, emptyList(), direct = true, voiceContext = voiceContext)"))
+        assertTrue(submit.contains("voiceEngine?.turns?.onVoiceSubmitFailed()"))
+        assertTrue(source.contains("interrupted = entry.interrupted, voiceContext = entry.voiceContext)"))
+        // The failed-send path tells either engine.
+        assertTrue(source.contains("if (claimed.voiceTurn || claimed.voiceContext != null) voiceEngine?.turns?.onVoiceSubmitFailed()"))
+        val repo = File("src/main/java/com/nousresearch/hermesmobile/data/HermesRepository.kt").readText()
+        assertTrue(repo.contains(".put(\"surface\", if (voiceContext != null) \"voice-live\" else \"mobile\")"))
+        // voice_context is never written to the outbox file.
+        val outbox = File("src/main/java/com/nousresearch/hermesmobile/data/Outbox.kt").readText()
+        assertFalse(outbox.substringAfter("fun encode(").substringBefore("fun decode(").contains("voice"
+            + "Context"))
+        assertFalse(outbox.contains("\"voice_context\""))
     }
 }

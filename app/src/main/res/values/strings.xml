@@ -27,6 +27,9 @@
     <string name="call_route_speaker">Speaker</string>
     <string name="call_route_wired">Headset</string>
     <string name="call_route_bluetooth">Bluetooth</string>
+    <string name="call_live_connecting">Connecting live voice…</string>
+    <string name="call_live_fallback">Live voice isn’t available right now, so this is a standard call.</string>
+    <string name="call_live_dropped">Call ended: the live voice connection dropped.</string>
     <string name="push_generic">You have an update. Open Hermes to view it.</string>
     <string name="push_title">Notifications</string>
     <string name="back">Back</string>

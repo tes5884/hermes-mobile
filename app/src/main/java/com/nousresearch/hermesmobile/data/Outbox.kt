@@ -59,6 +59,11 @@ data class OutboxEntry(
     val direct: Boolean = false,
     val voiceTurn: Boolean = false,
     val interrupted: Boolean = false,
+    /**
+     * A GPT-Live delegation: the recent spoken exchange, sent as `voice_context` with surface `voice-live`. Memory
+     * only (never written to disk): an entry read back from disk goes as a plain turn.
+     */
+    val voiceContext: String? = null,
     /** An edit that has not been sent yet: the rewind it asks for. Dropped once it fails (never re-sent as a rewind). */
     val edit: OutboxEdit? = null,
     /** It was an edit the gateway did not apply (the label says so). */
@@ -274,12 +279,13 @@ class Outbox(private val storage: OutboxStorage, private val clock: () -> Long =
         direct: Boolean = false,
         voiceTurn: Boolean = false,
         interrupted: Boolean = false,
-        edit: OutboxEdit? = null
+        edit: OutboxEdit? = null,
+        voiceContext: String? = null
     ): OutboxEntry = mutate {
         OutboxEntry(
             id = id, chatKey = chatKey, storedSessionId = storedSessionId, profile = profile, text = text,
             attachments = attachments, seq = nextSeq++, createdAt = clock(), direct = direct, voiceTurn = voiceTurn,
-            interrupted = interrupted, edit = edit
+            interrupted = interrupted, voiceContext = voiceContext, edit = edit
         ).also(::put)
     }
 

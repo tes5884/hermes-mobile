@@ -3918,13 +3918,14 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         confirmDeep: Boolean = false,
         direct: Boolean = false,
         voiceTurn: Boolean = false,
-        interrupted: Boolean = false
+        interrupted: Boolean = false,
+        voiceContext: String? = null
     ): com.nousresearch.hermesmobile.data.OutboxEntry? {
         if (chat.readOnly) return null
         return runCatching {
             outbox.enqueue(
                 composerKey(chat), chat.storedSessionId, chat.profile, prompt, attachments,
-                direct = direct, voiceTurn = voiceTurn, interrupted = interrupted,
+                direct = direct, voiceTurn = voiceTurn, interrupted = interrupted, voiceContext = voiceContext,
                 edit = rewind?.let {
                     com.nousresearch.hermesmobile.data.OutboxEdit(it.key, it.rowId, it.ordinal, it.laterTurns, confirmDeep)
                 }
@@ -4018,7 +4019,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
             }.onFailure { t ->
                 com.nousresearch.hermesmobile.push.PushDelivery.releaseTurn(getApplication(), chat.storedSessionId)
                 // A call waiting for this turn's reply goes back to listening (the failure shows in the chat).
-                if (claimed.voiceTurn) voiceEngine?.loop?.onTurnEnded()
+                if (claimed.voiceTurn || claimed.voiceContext != null) voiceEngine?.turns?.onVoiceSubmitFailed()
                 // The outbox already keeps it (busy, not sent, not sure it sent) in the chat it was written in: here
                 // only the screen is put back.
                 val busy = outbox.get(claimed.id)?.state == com.nousresearch.hermesmobile.data.Outbox.BUSY
@@ -4076,7 +4077,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         val result = retryWhileSessionBusy(enabled = queued) {
             submitting()
             repo.submitPrompt(chat.runtimeSessionId, chat.profile, wire, entry.edit?.turn(), entry.edit?.confirmDeep == true,
-                queued = queued, voiceTurn = entry.voiceTurn, interrupted = entry.interrupted)
+                queued = queued, voiceTurn = entry.voiceTurn, interrupted = entry.interrupted, voiceContext = entry.voiceContext)
         }
         result to shown
     }
@@ -4350,11 +4351,13 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         branchSession(session)
     }
 
-    // ------------------------------------------------------------------ live voice call (chained loop + barge-in)
+    // ------------------------------------------------------------------ live voice call (GPT-Live, or chained + barge-in)
 
-    private var voiceEngine: com.nousresearch.hermesmobile.features.VoiceCallEngine? = null
+    private var voiceEngine: com.nousresearch.hermesmobile.data.CallEngine? = null
     private var voiceBinding: com.nousresearch.hermesmobile.data.VoiceCallBinding? = null
     private var screenForeground = false
+    /** The GPT-Live status check before a call is placed (a second tap meanwhile does nothing). */
+    private var callStarting: Job? = null
 
     /** True while a call runs: the gateway socket must stay up with the screen off. */
     val voiceCallActive: Boolean get() = voiceEngine != null
@@ -4363,8 +4366,47 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
      * The call button on a bot chat's header: a live voice conversation with that bot in its own Bot Chat. The call
      * is bound to this chat: any navigation away, push tap, other chat or connection end hangs it up (in the one
      * chat-change reconcile). The words go into the chat as normal turns, so the conversation stays there after.
+     *
+     * Which engine: GPT-Live (full duplex, talk over it any time) when the bot's profile selects it and has its key
+     * (`/api/audio/voice-live/status`, [com.nousresearch.hermesmobile.data.VoiceLive.useLive]), so the server's
+     * `voice.voice_chat_mode` is the switch; otherwise, or when the live session can't start, the chained call.
      */
     fun startCall() {
+        if (voiceEngine != null || callStarting?.isActive == true || readOnlyActiveChat()) return
+        val repo = repository ?: return
+        val chat = uiState.activeChat ?: return
+        com.nousresearch.hermesmobile.ui.screens.botChatProfile(chat, uiState.profiles) ?: return
+        uiState.activeConnectionId ?: return
+        val epoch = connectionEpoch
+        callStarting = viewModelScope.launch {
+            val status = try {
+                withTimeoutOrNull(LIVE_STATUS_TIMEOUT_MS) {
+                    com.nousresearch.hermesmobile.data.VoiceLiveStatus.parse(
+                        repo.rest.scopedApi(chat.profile, "/api/audio/voice-live/status", "GET", null, 5))
+                }
+            } catch (e: CancellationException) {
+                if (e is TimeoutCancellationException) null else throw e
+            } catch (e: Exception) {
+                null // an older server without the route, or no answer: the chained call
+            }
+            // Still the same chat on the same connection, and nothing started meanwhile.
+            val now = uiState.activeChat
+            if (connectionEpoch != epoch || voiceEngine != null || repository !== repo ||
+                now?.storedSessionId != chat.storedSessionId) return@launch
+            placeCall(live = com.nousresearch.hermesmobile.data.VoiceLive.useLive(status))
+        }
+    }
+
+    /** The chat's recent text turns, the seed for a GPT-Live session (what the voice knows of the conversation). */
+    private fun liveHistory(chat: ActiveChat): org.json.JSONArray = com.nousresearch.hermesmobile.data.VoiceLive.toLiveHistory(
+        chat.messages
+            .filter { (it.role == "user" || it.role == "assistant") && it.content.isNotBlank() && it.displayKind != "internal_notification" }
+            .takeLast(40)
+            .map { (it.role == "assistant") to com.nousresearch.hermesmobile.data.VoiceSpeech.clean(it.content) }
+    )
+
+    /** Starts the call on the open bot chat with GPT-Live ([live]) or the chained engine. */
+    private fun placeCall(live: Boolean, fallback: Boolean = false) {
         if (voiceEngine != null || readOnlyActiveChat()) return
         val repo = repository ?: return
         val chat = uiState.activeChat ?: return
@@ -4373,31 +4415,51 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         val app = getApplication<Application>()
         val binding = com.nousresearch.hermesmobile.data.VoiceCallBinding(connectionEpoch, connection, chat.profile,
             chat.storedSessionId, chat.runtimeSessionId)
-        val engine = com.nousresearch.hermesmobile.features.VoiceCallEngine(app, viewModelScope, repo.rest, chat.profile, bot.label,
-            object : com.nousresearch.hermesmobile.features.VoiceCallEngine.Host {
-                override fun submitVoiceTurn(text: String, interrupted: Boolean) = submitVoiceTurn(binding, text, interrupted)
-                override fun interruptVoiceTurn() { if (voiceBinding == binding) stopTurn() }
-                override fun voiceCallChanged(ui: com.nousresearch.hermesmobile.data.VoiceCallUi) {
-                    if (voiceBinding == binding) uiState = uiState.copy(voiceCall = ui)
-                }
-                override fun voiceCallEnded(reason: com.nousresearch.hermesmobile.data.VoiceCallLoop.EndReason) = voiceCallEnded(binding, reason)
-            })
-        // The microphone service first (the app is in front now, as Android requires), then the audio.
+        val engine: com.nousresearch.hermesmobile.data.CallEngine
+        val start: (Boolean) -> Boolean
+        if (live) {
+            val liveEngine = com.nousresearch.hermesmobile.features.VoiceLiveEngine(app, viewModelScope, repo.rest, chat.profile,
+                bot.label, liveHistory(chat), object : com.nousresearch.hermesmobile.features.VoiceLiveEngine.Host {
+                    override fun submitLiveTurn(prompt: String, voiceContext: String) = submitVoiceTurn(binding, prompt, false, voiceContext)
+                    override fun interruptVoiceTurn() { if (voiceBinding == binding) stopTurn() }
+                    override fun voiceCallChanged(ui: com.nousresearch.hermesmobile.data.VoiceCallUi) {
+                        if (voiceBinding == binding) uiState = uiState.copy(voiceCall = ui)
+                    }
+                    override fun voiceCallEnded(reason: com.nousresearch.hermesmobile.data.VoiceCallLoop.EndReason) = voiceCallEnded(binding, reason)
+                })
+            engine = liveEngine
+            start = liveEngine::start
+        } else {
+            val chained = com.nousresearch.hermesmobile.features.VoiceCallEngine(app, viewModelScope, repo.rest, chat.profile, bot.label,
+                object : com.nousresearch.hermesmobile.features.VoiceCallEngine.Host {
+                    override fun submitVoiceTurn(text: String, interrupted: Boolean) = submitVoiceTurn(binding, text, interrupted)
+                    override fun interruptVoiceTurn() { if (voiceBinding == binding) stopTurn() }
+                    override fun voiceCallChanged(ui: com.nousresearch.hermesmobile.data.VoiceCallUi) {
+                        if (voiceBinding == binding) uiState = uiState.copy(voiceCall = ui)
+                    }
+                    override fun voiceCallEnded(reason: com.nousresearch.hermesmobile.data.VoiceCallLoop.EndReason) = voiceCallEnded(binding, reason)
+                })
+            engine = chained
+            start = chained::start
+        }
+        // The microphone service first (the app is in front now, as Android requires), then the audio. A fallback
+        // from GPT-Live finds it already running.
         com.nousresearch.hermesmobile.features.VoiceCallService.start(app, bot.label, connection, chat.profile)
         voiceEngine = engine
         voiceBinding = binding
-        if (!engine.start(turnRunning = chat.running)) {
+        if (!start(chat.running)) {
             voiceEngine = null
             voiceBinding = null
             com.nousresearch.hermesmobile.features.VoiceCallService.stop(app)
-            uiState = uiState.copy(snackbar = string(R.string.call_audio_busy))
+            uiState = uiState.copy(voiceCall = null, snackbar = string(R.string.call_audio_busy))
             return
         }
         com.nousresearch.hermesmobile.push.AppPresence.callSessions = setOf(chat.storedSessionId, chat.runtimeSessionId)
         onEnvironmentChanged(screenForeground, networkOnline)
+        if (fallback) uiState = uiState.copy(snackbar = string(R.string.call_live_fallback))
         // An approval already waiting in this chat is pointed out at once.
         if (uiState.approvalCards.any { it.state == com.nousresearch.hermesmobile.data.ApprovalCards.State.PENDING }) {
-            engine.loop.onApprovalWaiting(bot.label)
+            engine.turns.onApprovalWaiting(bot.label)
         }
     }
 
@@ -4405,16 +4467,22 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
     fun setCallMuted(muted: Boolean) { voiceEngine?.setMuted(muted) }
     fun selectCallRoute(kind: com.nousresearch.hermesmobile.data.CallRouteKind) { voiceEngine?.selectRoute(kind) }
 
-    /** A spoken turn: straight to the gateway as the user's message in the bound chat (never the local queue). */
-    private fun submitVoiceTurn(binding: com.nousresearch.hermesmobile.data.VoiceCallBinding, text: String, interrupted: Boolean) {
+    /**
+     * A spoken turn: straight to the gateway as the user's message in the bound chat (never the local queue). From
+     * GPT-Live ([voiceContext] set) it is a delegation: the user's last words plus the spoken exchange (surface
+     * voice-live); from the chained call, the transcript as a voice turn.
+     */
+    private fun submitVoiceTurn(binding: com.nousresearch.hermesmobile.data.VoiceCallBinding, text: String, interrupted: Boolean,
+                                voiceContext: String? = null) {
         if (voiceBinding != binding) return
         val chat = uiState.activeChat?.takeIf {
             it.storedSessionId == binding.storedSessionId || it.runtimeSessionId == binding.runtimeSessionId
         } ?: run { voiceEngine?.chatClosed(); return }
         // Through the outbox like every send; it goes straight out (even mid-turn) unless something is held ahead of it.
-        val entry = enqueueSend(chat, text, emptyList(), direct = true, voiceTurn = true, interrupted = interrupted)
+        val entry = if (voiceContext == null) enqueueSend(chat, text, emptyList(), direct = true, voiceTurn = true, interrupted = interrupted)
+            else enqueueSend(chat, text, emptyList(), direct = true, voiceContext = voiceContext)
         if (entry == null || !startIfHead(chat, entry)) {
-            voiceEngine?.loop?.onTurnEnded()
+            voiceEngine?.turns?.onVoiceSubmitFailed()
             if (entry != null) uiState = uiState.copy(snackbar = queuedNotice(entry.chatKey))
         }
     }
@@ -4429,10 +4497,16 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         voiceEngine = null
         voiceBinding = null
         com.nousresearch.hermesmobile.push.AppPresence.callSessions = emptySet()
+        if (reason == com.nousresearch.hermesmobile.data.VoiceCallLoop.EndReason.LIVE_UNAVAILABLE) {
+            // GPT-Live could not start (no key, vendor refused, no connection): the same call goes on, chained.
+            placeCall(live = false, fallback = true)
+            if (voiceEngine != null) return
+        }
         com.nousresearch.hermesmobile.features.VoiceCallService.stop(getApplication())
         val notice = when (reason) {
             com.nousresearch.hermesmobile.data.VoiceCallLoop.EndReason.AUDIO_LOST -> string(R.string.call_audio_lost)
             com.nousresearch.hermesmobile.data.VoiceCallLoop.EndReason.FAILED -> string(R.string.call_failed)
+            com.nousresearch.hermesmobile.data.VoiceCallLoop.EndReason.LIVE_DROPPED -> string(R.string.call_live_dropped)
             else -> null
         }
         uiState = uiState.copy(voiceCall = null, snackbar = notice ?: uiState.snackbar)
@@ -4441,11 +4515,11 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
 
     /** The turn events of the bound chat, fed to the call (payload already matched to the active chat). */
     private fun callTurn(event: String, text: String = "") {
-        val loop = voiceEngine?.loop ?: return
+        val turns = voiceEngine?.turns ?: return
         when (event) {
-            "start" -> loop.onTurnStarted()
-            "delta" -> loop.onTurnDelta(text)
-            "end" -> loop.onTurnEnded()
+            "start" -> turns.onTurnStarted()
+            "delta" -> turns.onTurnDelta(text)
+            "end" -> turns.onTurnEnded()
         }
     }
 
@@ -5107,7 +5181,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         uiState = uiState.copy(approvalCards = com.nousresearch.hermesmobile.data.ApprovalCards.upsert(uiState.approvalCards, card))
         // On a call the card is on the call screen too; the voice points at it (approve by tap only, never by voice).
         if (!known && card.state == com.nousresearch.hermesmobile.data.ApprovalCards.State.PENDING) {
-            voiceEngine?.let { engine -> uiState.voiceCall?.label?.let { engine.loop.onApprovalWaiting(it) } }
+            voiceEngine?.let { engine -> uiState.voiceCall?.label?.let { engine.turns.onApprovalWaiting(it) } }
         }
         // The card is there to tap: a notice for this chat's approval would only double it (t_72896471).
         clearNoticesOfShownCards()
@@ -5742,6 +5816,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
     }
 
     companion object {
+        /** How long the call button waits for the GPT-Live status before it places the chained call. */
+        private const val LIVE_STATUS_TIMEOUT_MS = 4_000L
         /** Opening a room: live tail window, and the most a saved tail may lag before it is dropped (4 pages x 500 on the first sync). */
         private const val GROUP_TAIL_WINDOW = 400L
         private const val GROUP_CACHE_MAX_GAP = 1_500L
