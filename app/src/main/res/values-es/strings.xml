@@ -30,6 +30,7 @@
     <string name="call_live_connecting">Conectando la voz en vivo…</string>
     <string name="call_live_fallback">La voz en vivo no está disponible ahora; esta es una llamada estándar.</string>
     <string name="call_live_dropped">Llamada terminada: se cortó la conexión de la voz en vivo.</string>
+    <string name="call_live_close_unconfirmed">OpenAI no confirmó el cierre de la sesión de voz en vivo. Puede seguir abierta (y facturándose) hasta que caduque en su lado.</string>
     <string name="push_generic">Tienes una novedad. Abre Hermes para verla.</string>
     <string name="push_title">Notificaciones</string>
     <string name="back">Volver</string>

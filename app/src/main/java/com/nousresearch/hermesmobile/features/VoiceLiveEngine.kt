@@ -7,25 +7,26 @@ import com.nousresearch.hermesmobile.R
 import com.nousresearch.hermesmobile.data.CallEngine
 import com.nousresearch.hermesmobile.data.CallRouteKind
 import com.nousresearch.hermesmobile.data.CallTurns
-import com.nousresearch.hermesmobile.data.HermesHttpException
 import com.nousresearch.hermesmobile.data.HermesRestClient
+import com.nousresearch.hermesmobile.data.LiveCloseOutcome
 import com.nousresearch.hermesmobile.data.LiveEvent
+import com.nousresearch.hermesmobile.data.LiveSession
 import com.nousresearch.hermesmobile.data.VoiceCallLoop
 import com.nousresearch.hermesmobile.data.VoiceCallUi
 import com.nousresearch.hermesmobile.data.VoiceLive
 import com.nousresearch.hermesmobile.data.VoiceLiveLoop
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -55,8 +56,10 @@ import kotlin.coroutines.resumeWithException
  * Security: the phone never sees the OpenAI key. It sends its SDP offer to the dashboard's
  * `POST /api/audio/voice-live/session?profile=` (the same signed-in gateway connection as every other call request),
  * which creates the session with the key server-side and answers with the SDP answer and a session id. Neither the
- * SDP nor the session id is logged or kept beyond this object; hanging up sends `session.close` and tears the peer
- * connection down, which ends the vendor session (and its billing).
+ * SDP nor the session id is logged or kept beyond this object. Ending the call closes the vendor session through
+ * [LiveSession]: `session.close`, then the vendor's `session.closed` before the peer connection is torn down; a
+ * request still in flight is waited for and its session closed too. A close that can't be confirmed is reported to
+ * the app ([Host.liveSessionFinished]) instead of being taken as ended.
  *
  * Audio: WebRTC's own device module (VOICE_COMMUNICATION mic with the platform echo canceller and noise suppressor,
  * voice-call playback) under [CallAudio]'s focus and routing (earpiece, speaker, wired, Bluetooth), kept alive with
@@ -77,16 +80,15 @@ class VoiceLiveEngine(
         fun interruptVoiceTurn()
         fun voiceCallChanged(ui: VoiceCallUi)
         fun voiceCallEnded(reason: VoiceCallLoop.EndReason)
+        /** The vendor session's end, once known (may come seconds after [voiceCallEnded]); main thread. */
+        fun liveSessionFinished(outcome: LiveCloseOutcome)
     }
 
     companion object {
         private const val TAG = "HermesCall"
-        private const val OFFER_TIMEOUT_MS = 15_000L
         private const val ICE_GATHER_TIMEOUT_MS = 10_000L
         private const val SESSION_TIMEOUT_S = 45L
-        private const val CONNECT_TIMEOUT_MS = 20_000L
         private const val DISCONNECT_GRACE_MS = 5_000L
-        private const val CLOSE_FLUSH_MS = 500L
         private const val LEVEL_SPEAKING = 0.02
         @Volatile private var initialized = false
 
@@ -108,8 +110,27 @@ class VoiceLiveEngine(
     /** Main thread. */
     private var running = false
     private var tickJob: Job? = null
-    private var connectJob: Job? = null
     private var probeJob: Job? = null
+
+    /**
+     * The vendor session's lifecycle. Its own scope, not the view model's: a hung-up call (or a cleared view model)
+     * still finishes closing the session it asked for; the scope ends with it.
+     */
+    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val session = LiveSession(Transport(), sessionScope, object : LiveSession.Listener {
+        override fun onUp() { if (running) loop.onConnected() }
+        override fun onStartFailed(why: String) = startFailed(why)
+        override fun onFinished(outcome: LiveCloseOutcome) {
+            // The outcome kind and the vendor's reason/usage only: never the session id.
+            when (outcome) {
+                is LiveCloseOutcome.Unconfirmed -> android.util.Log.w(TAG, "live close not confirmed: ${outcome.why}")
+                is LiveCloseOutcome.Confirmed -> android.util.Log.i(TAG, "live closed: ${outcome.reason}, ${outcome.usageSeconds ?: "?"} s")
+                LiveCloseOutcome.NoSession -> Unit
+            }
+            host.liveSessionFinished(outcome)
+            sessionScope.cancel()
+        }
+    })
 
     private val audio = CallAudio(context, object : CallAudio.Listener {
         override fun onFocusLost(permanent: Boolean) { loop.onAudioFocusLost(permanent); if (!permanent) publish() }
@@ -148,7 +169,7 @@ class VoiceLiveEngine(
         loop.start(turnRunning)
         publish(notice = context.getString(R.string.call_live_connecting))
         tickJob = scope.launch { while (isActive && running) { delay(250); loop.onTick() } }
-        connectJob = scope.launch { connect() }
+        session.start()
         return true
     }
 
@@ -157,27 +178,36 @@ class VoiceLiveEngine(
     override fun setMuted(muted: Boolean) { loop.setMuted(muted); publish() }
     override fun selectRoute(kind: CallRouteKind) { audio.select(kind); publish() }
 
-    private suspend fun connect() {
-        try {
-            val offer = withTimeout(OFFER_TIMEOUT_MS) { withContext(rtc) { openPeer() } }
+    /** The WebRTC side of [LiveSession]: offer and answer on the rtc thread, the request over the signed-in REST client. */
+    private inner class Transport : LiveSession.Transport {
+        override suspend fun offer(): String = withContext(rtc) { openPeer() }
+
+        override suspend fun exchange(offer: String): String {
             // Byte-exact offer (the vendor's parser needs its trailing CRLF); the key stays on the server.
             val body = JSONObject().put("sdp", offer)
             if (history.length() > 0) body.put("history", history)
-            val answer = rest.scopedApi(profile, "/api/audio/voice-live/session", "POST", body, SESSION_TIMEOUT_S)
-            val sdp = answer.optJSONObject("transport")?.optString("sdp").orEmpty()
-            check(answer.optBoolean("ok") && sdp.isNotBlank()) { "no session answer" }
-            if (!running) return
-            withContext(rtc) { setRemote(sdp) }
-            // session.started (or the event channel opening) marks the call up; one that never comes up falls back.
-            withTimeout(CONNECT_TIMEOUT_MS) { while (!loop.connected) delay(100) }
-        } catch (e: TimeoutCancellationException) {
-            startFailed("timeout")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Status only: the server's detail may quote the vendor's answer.
-            startFailed((e as? HermesHttpException)?.status?.toString() ?: e.javaClass.simpleName)
+            val reply = rest.scopedApi(profile, "/api/audio/voice-live/session", "POST", body, SESSION_TIMEOUT_S)
+            val sdp = reply.optJSONObject("transport")?.optString("sdp").orEmpty()
+            check(reply.optBoolean("ok") && sdp.isNotBlank()) { "no session answer" }
+            return sdp
         }
+
+        override suspend fun applyAnswer(sdp: String) = withContext(rtc) { setRemote(sdp) }
+
+        override suspend fun send(event: String): Boolean {
+            if (rtcExecutor.isShutdown) return false
+            val bytes = event.toByteArray(Charsets.UTF_8)
+            // DataChannel.send's own answer: false when the channel is not open or its buffer refused the message.
+            return withContext(rtc) { !disposed && channelOpen && (channel?.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false)) ?: false) }
+        }
+
+        override fun silence() {
+            micEnabled = false
+            voiceAudible = false
+            onRtc { micTrack?.setEnabled(false); adm?.setMicrophoneMute(true); adm?.setSpeakerMute(true) }
+        }
+
+        override fun dispose() = onRtc { teardown() }
     }
 
     private fun startFailed(why: String) {
@@ -191,7 +221,6 @@ class VoiceLiveEngine(
         running = false
         tickJob?.cancel()
         probeJob?.cancel()
-        connectJob?.cancel()
         audio.end()
     }
 
@@ -234,13 +263,9 @@ class VoiceLiveEngine(
     }
 
     override fun closeSession() {
-        // Ask the vendor to end the session (billing stops), give it a moment to leave, then drop the transport anyway.
-        if (channelOpen) onRtc {
-            channel?.send(DataChannel.Buffer(ByteBuffer.wrap(VoiceLive.close().toByteArray(Charsets.UTF_8)), false))
-            Thread.sleep(CLOSE_FLUSH_MS)
-        }
-        channelOpen = false
-        onRtc { teardown() }
+        // session.close, then the vendor's session.closed (bounded), then the transport; a request still in flight
+        // is waited for first. The outcome comes back in liveSessionFinished.
+        session.close()
     }
 
     override fun ended(reason: VoiceCallLoop.EndReason) {
@@ -252,6 +277,9 @@ class VoiceLiveEngine(
 
     private fun onLiveEvent(raw: String) {
         val event = LiveEvent.parse(raw) ?: return
+        // The session's own lifecycle hears these even after the call has ended (it may be closing).
+        if (event is LiveEvent.Started) session.onStarted()
+        if (event is LiveEvent.Closed) session.onClosed(event)
         main.post {
             if (!running) return@post
             if (event is LiveEvent.Error && event.code != VoiceLive.LATE_APPEND) android.util.Log.w(TAG, "live error: ${event.code}")
@@ -260,7 +288,10 @@ class VoiceLiveEngine(
         }
     }
 
-    private fun transportLost() = main.post { if (running) loop.onTransportLost() }
+    private fun transportLost() {
+        session.onTransportLost()
+        main.post { if (running) loop.onTransportLost() }
+    }
 
     private var quietProbes = 0
     private var levelSpeaking = false
@@ -402,7 +433,7 @@ class VoiceLiveEngine(
         override fun onBufferedAmountChange(previousAmount: Long) {}
         override fun onStateChange() {
             when (runCatching { dc.state() }.getOrNull()) {
-                DataChannel.State.OPEN -> { channelOpen = true; main.post { if (running) loop.onConnected() } }
+                DataChannel.State.OPEN -> { channelOpen = true; session.onChannelOpen() }
                 DataChannel.State.CLOSED -> { channelOpen = false; transportLost() }
                 else -> Unit
             }

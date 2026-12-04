@@ -4426,6 +4426,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
                         if (voiceBinding == binding) uiState = uiState.copy(voiceCall = ui)
                     }
                     override fun voiceCallEnded(reason: com.nousresearch.hermesmobile.data.VoiceCallLoop.EndReason) = voiceCallEnded(binding, reason)
+                    override fun liveSessionFinished(outcome: com.nousresearch.hermesmobile.data.LiveCloseOutcome) = liveSessionFinished(outcome)
                 })
             engine = liveEngine
             start = liveEngine::start
@@ -4511,6 +4512,17 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         }
         uiState = uiState.copy(voiceCall = null, snackbar = notice ?: uiState.snackbar)
         onEnvironmentChanged(screenForeground, networkOnline)
+    }
+
+    /**
+     * A GPT-Live session's end, once known (seconds after the call itself may have ended, or fallen back to chained).
+     * Only a confirmed `session.closed` (or no session at all) is quiet; an unconfirmed close is said plainly, so
+     * nobody takes a session that may still be open (and billed) at the vendor as ended.
+     */
+    private fun liveSessionFinished(outcome: com.nousresearch.hermesmobile.data.LiveCloseOutcome) {
+        if (outcome is com.nousresearch.hermesmobile.data.LiveCloseOutcome.Unconfirmed) {
+            uiState = uiState.copy(snackbar = string(R.string.call_live_close_unconfirmed))
+        }
     }
 
     /** The turn events of the bound chat, fed to the call (payload already matched to the active chat). */

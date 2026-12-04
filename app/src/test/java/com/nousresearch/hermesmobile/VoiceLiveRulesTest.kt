@@ -127,8 +127,8 @@ class VoiceLiveRulesTest {
         val logs = Regex("Log\\.[wdie]\\([^\\n]*").findAll(engine).map { it.value }.toList()
         assertTrue(logs.isNotEmpty())
         assertTrue(logs.none { it.contains("sdp", ignoreCase = true) || it.contains("session.id") || it.contains("message") || it.contains("answer") })
-        // Hang-up closes the vendor session and tears the transport down.
-        assertTrue(engine.contains("VoiceLive.close()"))
+        // Hang-up closes the vendor session (LiveSession: session.close + session.closed) and tears the transport down.
+        assertTrue(engine.contains("session.close()"))
         assertTrue(engine.contains("peer?.dispose()"))
     }
 }
