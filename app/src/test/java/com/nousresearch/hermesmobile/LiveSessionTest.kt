@@ -260,7 +260,7 @@ class LiveSessionTest {
         assertTrue(lifecycle.contains("transport.send(VoiceLive.close())"))
         // The app says so when a close is not confirmed.
         val vm = File("src/main/java/com/nousresearch/hermesmobile/HermesViewModel.kt").readText()
-        assertTrue(vm.contains("override fun liveSessionFinished(outcome: com.nousresearch.hermesmobile.data.LiveCloseOutcome) = liveSessionFinished(outcome)"))
+        assertTrue(vm.contains("override fun liveSessionFinished(outcome: com.nousresearch.hermesmobile.data.LiveCloseOutcome) = this@HermesViewModel.liveSessionFinished(outcome)"))
         assertTrue(vm.contains("snackbar = string(R.string.call_live_close_unconfirmed)"))
     }
 }

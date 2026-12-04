@@ -4426,7 +4426,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
                         if (voiceBinding == binding) uiState = uiState.copy(voiceCall = ui)
                     }
                     override fun voiceCallEnded(reason: com.nousresearch.hermesmobile.data.VoiceCallLoop.EndReason) = voiceCallEnded(binding, reason)
-                    override fun liveSessionFinished(outcome: com.nousresearch.hermesmobile.data.LiveCloseOutcome) = liveSessionFinished(outcome)
+                    override fun liveSessionFinished(outcome: com.nousresearch.hermesmobile.data.LiveCloseOutcome) = this@HermesViewModel.liveSessionFinished(outcome)
                 })
             engine = liveEngine
             start = liveEngine::start
