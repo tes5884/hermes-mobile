@@ -42,7 +42,7 @@ class GatewayRpcException(
 ) : IllegalStateException(message)
 
 /** The request never left this phone (no socket, or the socket refused the frame): the gateway cannot have it. */
-class GatewayNotSentException(message: String) : IllegalStateException(message)
+open class GatewayNotSentException(message: String) : IllegalStateException(message)
 
 interface HermesGatewayListener {
     fun onConnectionState(state: GatewayConnectionState, error: String? = null) {}

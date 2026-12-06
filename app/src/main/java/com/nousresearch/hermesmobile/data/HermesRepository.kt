@@ -12,7 +12,9 @@ import java.util.concurrent.ConcurrentHashMap
 class HermesRepository(
     val config: GatewayConfig,
     val rest: HermesRestClient,
-    val gateway: HermesGatewayClient
+    val gateway: HermesGatewayClient,
+    /** The photos queued on legacy runtimes that no turn has taken yet (one per process, on the phone). */
+    private val legacyImages: LegacyImageLedger = LegacyImageLedger()
 ) {
     private val canonicalBotLocks = ConcurrentHashMap<String, Mutex>()
     private val compatibility = GatewayCompatibility(gateway)
@@ -125,7 +127,13 @@ class HermesRepository(
             if (rewind.ordinal == 0) params.put("confirm_empty_truncate", true)
             if (confirmDeep) params.put("confirm_deep_truncate", true)
         }
+        // Legacy: this submit takes every photo queued on the runtime. Whatever an earlier send left there (a photo
+        // attached before another failed, a send not sure it went) is detached first; if that is not confirmed nothing
+        // goes (Shomer t_3d8c0eca). Only this send's own photos stay.
+        val legacy = !gateway.canonicalWire
+        if (legacy) legacyImages.beforeSubmit(runtimeId, images.mapTo(HashSet()) { it.path }) { detachLegacyImage(runtimeId, profile, it) }
         val result = gateway.requestObject("prompt.submit", params, timeoutMs = 30_000)
+        if (legacy) legacyImages.afterReceipt(runtimeId)
         return PromptSubmitResult(
             status = result.optString("status"),
             userRowId = result.optLongOrNull("user_row_id"),
@@ -137,16 +145,41 @@ class HermesRepository(
      * Uploads a photo to the chat's session and returns where the gateway staged it, for [submitPrompt]'s `images`.
      * Throws when the gateway did not take it.
      */
-    suspend fun attachImageBytes(runtimeId: String, profile: String, filename: String, bytes: ByteArray): StagedImage =
+    suspend fun attachImageBytes(runtimeId: String, profile: String, filename: String, bytes: ByteArray): StagedImage {
+        // Legacy: the attach QUEUES the photo for the runtime's next prompt.submit, so it is on the ledger before it
+        // leaves (Shomer t_3d8c0eca): a send that then fails never leaves it there for another message.
+        val request: suspend () -> JSONObject = {
+            gateway.requestObject(
+                "image.attach_bytes",
+                JSONObject()
+                    .put("session_id", runtimeId)
+                    .put("profile", profile)
+                    .put("filename", filename)
+                    .put("content_base64", Base64.getEncoder().encodeToString(bytes)),
+                timeoutMs = 60_000
+            )
+        }
+        val reply = if (gateway.canonicalWire) request() else legacyImages.attach(runtimeId, request)
+        return PromptImages.staged(reply, filename)
+    }
+
+    /** `image.detach` on the legacy wire: the photos still queued on the runtime afterwards (the reply's `count`). */
+    private suspend fun detachLegacyImage(runtimeId: String, profile: String, path: String): Int =
         gateway.requestObject(
-            "image.attach_bytes",
-            JSONObject()
-                .put("session_id", runtimeId)
-                .put("profile", profile)
-                .put("filename", filename)
-                .put("content_base64", Base64.getEncoder().encodeToString(bytes)),
-            timeoutMs = 60_000
-        ).let { PromptImages.staged(it, filename) }
+            "image.detach",
+            JSONObject().put("session_id", runtimeId).put("profile", profile).put("path", path),
+            timeoutMs = 15_000
+        ).let { if (it.has("count")) it.optInt("count", Int.MAX_VALUE) else Int.MAX_VALUE }
+
+    /**
+     * After a send that did not go (not sent, or held busy): detaches the photos it queued on a legacy runtime, so no
+     * later message there carries them and sending it again queues no second copy. Throws when that is not confirmed;
+     * the next prompt.submit on the runtime then tries again and refuses to go until it is.
+     */
+    suspend fun releaseLegacyImages(runtimeId: String, profile: String) {
+        if (gateway.canonicalWire) return
+        legacyImages.clear(runtimeId, emptySet()) { detachLegacyImage(runtimeId, profile, it) }
+    }
 
     suspend fun attachFileBytes(
         runtimeId: String,

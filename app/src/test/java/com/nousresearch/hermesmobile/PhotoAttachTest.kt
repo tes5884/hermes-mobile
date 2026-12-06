@@ -109,7 +109,7 @@ class PhotoAttachTest {
         assertTrue(upload.contains(".let { images += it;"))
         assertTrue(upload.contains("Triple(withBotMentionContext(wireText, chat.profile), shown, images)"))
         val deliver = body(vm, "private suspend fun deliverEntry(")
-        assertTrue(deliver.contains("val (wire, shown, images) = uploadPrompt("))
+        assertTrue(deliver.contains("uploadPrompt(repo, chat, entry.text, entry.attachments, onUploaded)"))
         assertTrue(deliver.contains("images = images)"))
         // The uploads finish (or throw) before the entry is marked submitted: a failed photo is "not sent", kept, shown.
         assertTrue(deliver.indexOf("uploadPrompt(") < deliver.indexOf("submitting()"))
@@ -117,7 +117,7 @@ class PhotoAttachTest {
         val repo = src("data/HermesRepository.kt")
         val submit = body(repo, "suspend fun submitPrompt(")
         assertTrue(submit.contains("if (images.isNotEmpty()) params.put(\"attachments\", PromptImages.attachmentsJson(images))"))
-        assertTrue(repo.contains(").let { PromptImages.staged(it, filename) }"))
+        assertTrue(repo.contains("return PromptImages.staged(reply, filename)"))
 
         val client = src("data/HermesGatewayClient.kt")
         assertTrue(client.contains("else sendRequest(method, PromptImages.legacyShape(method, params), timeoutMs)"))

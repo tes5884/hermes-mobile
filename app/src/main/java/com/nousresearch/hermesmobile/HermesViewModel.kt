@@ -262,6 +262,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
     private val onOutboxWriteFailed: (Throwable) -> Unit = { onMain { uiState = uiState.copy(error = string(R.string.outbox_write_failed)) } }
     private val outbox = com.nousresearch.hermesmobile.data.Outboxes.get(application)
         .also { box -> box.onChange = onOutboxChange; box.onWriteFailed = onOutboxWriteFailed }
+    /** Photos queued on legacy runtimes that no turn took yet; on the phone, so a kill does not forget them (t_3d8c0eca). */
+    private val legacyImages = LegacyImageLedger(PrefsLegacyImageDisk(application))
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private fun onMain(block: () -> Unit) {
@@ -575,7 +577,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
                     guardedListener,
                     wsTicketProvider = { if (status.authRequired) rest.wsTicket() else null }
                 )
-                repository = HermesRepository(working, rest, gateway)
+                repository = HermesRepository(working, rest, gateway, legacyImages)
                 if (generation != connectionGeneration) return@launch
                 uiState = uiState.copy(status = status, error = null, connectionDiscovery = null, authLaunchUrl = null)
                 readyWaiter = CompletableDeferred()
@@ -4073,14 +4075,40 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
             )
             sessionModelPins[chat.runtimeSessionId] = pin.copy(ensureOnNextPrompt = false)
         }
-        val (wire, shown, images) = uploadPrompt(repo, chat, entry.text, entry.attachments, onUploaded)
-        val result = retryWhileSessionBusy(enabled = queued) {
-            submitting()
-            repo.submitPrompt(chat.runtimeSessionId, chat.profile, wire, entry.edit?.turn(), entry.edit?.confirmDeep == true,
-                queued = queued, voiceTurn = entry.voiceTurn, interrupted = entry.interrupted, voiceContext = entry.voiceContext,
-                images = images)
+        val (wire, shown, images) = try {
+            uploadPrompt(repo, chat, entry.text, entry.attachments, onUploaded)
+        } catch (t: Throwable) {
+            // A photo that went before another failed is queued on a legacy runtime: take it back now (Shomer
+            // t_3d8c0eca). Not confirmed: the next prompt.submit there clears it first or does not go.
+            releaseLegacyImagesAfter(repo, chat, t, submitted = false)
+            throw t
+        }
+        var submitted = false
+        val result = try {
+            retryWhileSessionBusy(enabled = queued) {
+                submitting()
+                submitted = true
+                repo.submitPrompt(chat.runtimeSessionId, chat.profile, wire, entry.edit?.turn(), entry.edit?.confirmDeep == true,
+                    queued = queued, voiceTurn = entry.voiceTurn, interrupted = entry.interrupted, voiceContext = entry.voiceContext,
+                    images = images)
+            }
+        } catch (t: Throwable) {
+            releaseLegacyImagesAfter(repo, chat, t, submitted)
+            throw t
         }
         result to shown
+    }
+
+    /**
+     * A send that did not go (not sent, or held busy to go again) takes back the photos it queued on a legacy runtime,
+     * so none rides along with another message and sending it again queues no second copy. Not when it may have gone
+     * (not sure it sent: the turn may have taken them; the next send's gate clears what is left), nor from a sender
+     * being cancelled. Best effort: whatever stays is cleared by the next prompt.submit there, which refuses until it is.
+     */
+    private suspend fun releaseLegacyImagesAfter(repo: HermesRepository, chat: ActiveChat, t: Throwable, submitted: Boolean) {
+        if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == false) return
+        if (com.nousresearch.hermesmobile.data.OwnerRefusal.holdFor(t, submitted) == QueuedPrompt.HOLD_UNCONFIRMED) return
+        runCatching { repo.releaseLegacyImages(chat.runtimeSessionId, chat.profile) }
     }
 
     /**
