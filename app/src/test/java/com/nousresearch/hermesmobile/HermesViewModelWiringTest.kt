@@ -141,7 +141,7 @@ class HermesViewModelWiringTest {
         val submit = body("private fun submitVoiceTurn(")
         assertTrue(submit.contains("enqueueSend(chat, text, emptyList(), direct = true, voiceContext = voiceContext)"))
         assertTrue(submit.contains("voiceEngine?.turns?.onVoiceSubmitFailed()"))
-        assertTrue(source.contains("interrupted = entry.interrupted, voiceContext = entry.voiceContext)"))
+        assertTrue(source.contains("interrupted = entry.interrupted, voiceContext = entry.voiceContext,"))
         // The failed-send path tells either engine.
         assertTrue(source.contains("if (claimed.voiceTurn || claimed.voiceContext != null) voiceEngine?.turns?.onVoiceSubmitFailed()"))
         val repo = File("src/main/java/com/nousresearch/hermesmobile/data/HermesRepository.kt").readText()

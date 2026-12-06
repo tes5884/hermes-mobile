@@ -260,7 +260,7 @@ class HermesGatewayClient(
         timeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS
     ): Any? =
         if (canonical) wire.execute(method, params) { m, p -> sendRequest(m, p, timeoutMs) }
-        else sendRequest(method, params, timeoutMs)
+        else sendRequest(method, PromptImages.legacyShape(method, params), timeoutMs)
 
     private suspend fun sendRequest(
         method: String,

@@ -4073,11 +4073,12 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
             )
             sessionModelPins[chat.runtimeSessionId] = pin.copy(ensureOnNextPrompt = false)
         }
-        val (wire, shown) = uploadPrompt(repo, chat, entry.text, entry.attachments, onUploaded)
+        val (wire, shown, images) = uploadPrompt(repo, chat, entry.text, entry.attachments, onUploaded)
         val result = retryWhileSessionBusy(enabled = queued) {
             submitting()
             repo.submitPrompt(chat.runtimeSessionId, chat.profile, wire, entry.edit?.turn(), entry.edit?.confirmDeep == true,
-                queued = queued, voiceTurn = entry.voiceTurn, interrupted = entry.interrupted, voiceContext = entry.voiceContext)
+                queued = queued, voiceTurn = entry.voiceTurn, interrupted = entry.interrupted, voiceContext = entry.voiceContext,
+                images = images)
         }
         result to shown
     }
@@ -4085,7 +4086,9 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
     /**
      * Uploads the attachments to the chat's session and builds the text to send: Desktop's buildContextText, the refs
      * then your words (an image alone gets its standard question). Also returns where each attachment landed, so the
-     * live bubble's chips open it before the history reloads.
+     * live bubble's chips open it before the history reloads, and the staged photos, which prompt.submit must name
+     * (t_717f80b0: a gateway-served backend runs the turn without any photo it does not name). A photo the gateway did
+     * not take throws here, before prompt.submit, so the message is kept and the error shown instead of going without it.
      */
     private suspend fun uploadPrompt(
         repo: HermesRepository,
@@ -4093,14 +4096,19 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         prompt: String,
         attachments: List<ComposerAttachment>,
         onUploaded: (Int) -> Unit = {}
-    ): Pair<String, List<String>> {
+    ): Triple<String, List<String>, List<com.nousresearch.hermesmobile.data.StagedImage>> {
+        val photos = attachments.count { it.kind == "image" }
+        require(photos <= com.nousresearch.hermesmobile.data.PromptImages.MAX_PER_TURN) {
+            "At most ${com.nousresearch.hermesmobile.data.PromptImages.MAX_PER_TURN} photos per message"
+        }
         val refs = mutableListOf<String>()
         val shown = mutableListOf<String>()
+        val images = mutableListOf<com.nousresearch.hermesmobile.data.StagedImage>()
         attachments.forEachIndexed { index, item ->
             val bytes = withContext(Dispatchers.IO) { readAttachmentBytes(item) }
             when (item.kind) {
                 "image" -> repo.attachImageBytes(chat.runtimeSessionId, chat.profile, item.name, bytes)
-                    .takeIf { it.isNotBlank() }?.let { shown += "@image:$it" }
+                    .let { images += it; shown += "@image:${it.path}" }
                 // A PDF stays a file in the session, as in Desktop: tools can read it and its chip opens it.
                 else -> repo.attachFileBytes(chat.runtimeSessionId, chat.profile, item.name, item.mimeType, bytes)
                     .takeIf { it.isNotBlank() }?.let { refs += it; shown += it }
@@ -4109,7 +4117,7 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         }
         val wireText = listOf(refs.joinToString("\n"), prompt).filter { it.isNotBlank() }.joinToString("\n\n")
             .ifBlank { if (attachments.any { it.kind == "image" }) "What do you see in this image?" else "Please inspect the attached files and respond to them." }
-        return withBotMentionContext(wireText, chat.profile) to shown
+        return Triple(withBotMentionContext(wireText, chat.profile), shown, images)
     }
 
     /**

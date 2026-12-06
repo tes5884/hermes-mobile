@@ -100,7 +100,8 @@ class HermesRepository(
         queued: Boolean = false,
         voiceTurn: Boolean = false,
         interrupted: Boolean = false,
-        voiceContext: String? = null
+        voiceContext: String? = null,
+        images: List<StagedImage> = emptyList()
     ): PromptSubmitResult {
         val params = JSONObject()
             .put("session_id", runtimeId)
@@ -109,6 +110,9 @@ class HermesRepository(
             // A GPT-Live delegation: the spoken exchange rides as model input only (the stored row stays `text`); the
             // gateway accepts voice_context only with surface voice-live.
             .put("surface", if (voiceContext != null) "voice-live" else "mobile")
+        // The photos this turn carries (staged by attachImageBytes); a gateway-served backend runs the turn without
+        // any photo not named here. The legacy wire drops the key (its attach already queued them).
+        if (images.isNotEmpty()) params.put("attachments", PromptImages.attachmentsJson(images))
         if (voiceContext != null) params.put("voice_context", voiceContext.take(VoiceLive.VOICE_CONTEXT_LIMIT))
         if (queued) params.put("queued", true)
         // A live call's turn: the transcript of what was said (Hermes routes it to auxiliary.voice_chat), and after a
@@ -129,8 +133,11 @@ class HermesRepository(
         )
     }
 
-    /** Queues the image for the next turn; returns its path on the gateway, blank when the gateway names none. */
-    suspend fun attachImageBytes(runtimeId: String, profile: String, filename: String, bytes: ByteArray): String =
+    /**
+     * Uploads a photo to the chat's session and returns where the gateway staged it, for [submitPrompt]'s `images`.
+     * Throws when the gateway did not take it.
+     */
+    suspend fun attachImageBytes(runtimeId: String, profile: String, filename: String, bytes: ByteArray): StagedImage =
         gateway.requestObject(
             "image.attach_bytes",
             JSONObject()
@@ -139,7 +146,7 @@ class HermesRepository(
                 .put("filename", filename)
                 .put("content_base64", Base64.getEncoder().encodeToString(bytes)),
             timeoutMs = 60_000
-        ).optString("path").takeUnless { it == "null" }.orEmpty()
+        ).let { PromptImages.staged(it, filename) }
 
     suspend fun attachFileBytes(
         runtimeId: String,

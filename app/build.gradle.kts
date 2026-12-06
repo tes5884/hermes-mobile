@@ -13,8 +13,8 @@ android {
         applicationId = providers.gradleProperty("hermes.applicationId").orElse("io.github.adrianlaborda.hermesmobile").get()
         minSdk = 26
         targetSdk = 36
-        versionCode = 102
-        versionName = "0.4.0-beta.26"
+        versionCode = 103
+        versionName = "0.4.0-beta.27"
         // Phones only: WebRTC's native library is ~12 MB per ABI, and no x86 phone runs this app.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
 
