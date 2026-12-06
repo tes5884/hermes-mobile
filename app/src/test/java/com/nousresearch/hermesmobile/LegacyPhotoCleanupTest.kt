@@ -311,7 +311,10 @@ class LegacyPhotoCleanupTest {
         val deliver = body(vm, "private suspend fun deliverEntry(")
         assertEquals(2, Regex("releaseLegacyImagesAfter\\(repo, chat, t, ").findAll(deliver).count())
         assertTrue(deliver.contains("releaseLegacyImagesAfter(repo, chat, t, submitted = false)"))
-        assertTrue(deliver.indexOf("submitted = true") > deliver.indexOf("submitting()"))
+        // Maybe-gone from before the disk mark (a failure there takes nothing back; the next gate clears it), and the
+        // disk mark stays right before prompt.submit (OwnerRefusalTest's outbox guard).
+        assertTrue(deliver.indexOf("submitted = true") in 0 until deliver.indexOf("submitting()"))
+        assertTrue(Regex("""submitting\(\)\s+repo\.submitPrompt\(""").containsMatchIn(deliver))
         val after = body(vm, "private suspend fun releaseLegacyImagesAfter(")
         assertTrue(after.contains("OwnerRefusal.holdFor(t, submitted) == QueuedPrompt.HOLD_UNCONFIRMED) return"))
         assertTrue(after.contains("runCatching { repo.releaseLegacyImages(chat.runtimeSessionId, chat.profile) }"))

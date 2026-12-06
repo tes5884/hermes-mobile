@@ -4086,8 +4086,8 @@ class HermesViewModel(application: Application) : AndroidViewModel(application),
         var submitted = false
         val result = try {
             retryWhileSessionBusy(enabled = queued) {
+                submitted = true   // before the disk mark: from here a failure may have gone, so nothing is taken back
                 submitting()
-                submitted = true
                 repo.submitPrompt(chat.runtimeSessionId, chat.profile, wire, entry.edit?.turn(), entry.edit?.confirmDeep == true,
                     queued = queued, voiceTurn = entry.voiceTurn, interrupted = entry.interrupted, voiceContext = entry.voiceContext,
                     images = images)
